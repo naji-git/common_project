@@ -1,0 +1,9 @@
+---
+# RHEL 7 (sar のデータファイルは sa<DD>)
+# 当日の sar -r の結果から、時刻（HH:MM）ごとのメモリ使用率（%）を出力するコマンド。
+# 使用率は (kbmemused - kbbuffers - kbcached) / (kbmemfree + kbmemused) で算出する。
+# LANG=C は sar の出力を英語・24 時間表記に固定するために指定する。
+__rhel_post_check_memory_usage_command: >-
+  LANG=C sar -r -f /var/log/sa/sa$(date '+%d')
+  | awk '$1 ~ /^[0-9]/ && $2 ~ /^[0-9]+$/ { total=$2+$3; used=$3-$5-$6; if (total > 0) printf "%s %.2f\n", substr($1,1,5), used*100/total }'
+

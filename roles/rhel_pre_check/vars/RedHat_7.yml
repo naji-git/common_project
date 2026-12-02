@@ -1,13 +1,17 @@
 ---
 # RHEL 7 (yum 3.x)
-# パッケージマネージャの設定ファイル
-__rhel_pre_check_target_pkg_conf: "/etc/yum.conf"
- 
+# ---- /boot 空き容量確保（cleanup_boot_space.yml）の判定値 ----
 # yum remove --assumeno の出力から「依存関係で他のパッケージが削除されないこと」を
 # 判定するための文字列。RHEL 8 以降の dnf は出力形式が異なるため、対応する際は
-# vars/RedHat_8.yml などに dnf の出力に合わせた値を定義する。
+# vars/RedHat_8.yml に dnf の出力に合わせた値を追加する。
 __rhel_pre_check_boot_space_dry_run_completed_message: "Exiting on user command"
 __rhel_pre_check_boot_space_removal_count_regex: 'Remove\s+(\d+)\s+Package'
 __rhel_pre_check_boot_space_dependency_section_marker: "Removing for dependencies:"
 __rhel_pre_check_boot_space_dependent_package_marker: "Removing dependent packages:"
-
+# ---- メモリ使用率の取得（check_resource_usage.yml）----
+# 当日の sar -r の結果から、時刻（HH:MM）ごとのメモリ使用率（%）を出力するコマンド。
+# 使用率は (kbmemused - kbbuffers - kbcached) / (kbmemfree + kbmemused) で算出する。
+# LANG=C は sar の出力を英語・24 時間表記に固定するために指定する。
+__rhel_pre_check_memory_usage_command: >-
+  LANG=C sar -r -f /var/log/sa/sa$(date '+%d')
+  | awk '$1 ~ /^[0-9]/ && $2 ~ /^[0-9]+$/ { total=$2+$3; used=$3-$5-$6; if (total > 0) printf "%s %.2f\n", substr($1,1,5), used*100/total }'

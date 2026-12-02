@@ -43,20 +43,20 @@
  
 - name: "Archive and cleanup rhel_post_check_patch_evidence_directory directory"
   vars:
-    __rhel_post_check_archive_dir: "{{ __rhel_post_check_work_parent_dir }}/{{ rhel_post_check_patch_work_day }}"
+    __rhel_post_check_archive_directory: "{{ __rhel_post_check_work_parent_dir }}/{{ rhel_post_check_patch_work_day }}"
   when: __rhel_post_check_rhel_patch_stat['stat']['exists'] | bool
   block:
  
     - name: "Create archive directory"
       ansible.builtin.file:
-        path: "{{ __rhel_post_check_archive_dir }}"
+        path: "{{ __rhel_post_check_archive_directory }}"
         state: directory
         mode: "0755"
  
     # ワイルドカード展開を伴う一括移動のため shell を使用
     - name: "Move contents from rhel_post_check_patch_evidence_directory to archive directory"
       ansible.builtin.shell: >-
-        mv "{{ rhel_post_check_patch_evidence_directory }}"/* "{{ __rhel_post_check_archive_dir }}/"
+        mv "{{ rhel_post_check_patch_evidence_directory }}"/* "{{ __rhel_post_check_archive_directory }}/"
       changed_when: true
  
     - name: "Remove rhel_post_check_patch_evidence_directory directory"
@@ -75,5 +75,5 @@
           - not __rhel_post_check_rhel_patch_check['stat']['exists']
         fail_msg: >-
           [ERROR] {{ rhel_post_check_patch_evidence_directory }} の削除に失敗しました。残存ファイルを確認の上、手動で退避または削除を実施してください。
-        success_msg: "[OK] {{ rhel_post_check_patch_evidence_directory }} は正常に退避・削除されました。"
+        success_msg: "[OK] {{ rhel_post_check_patch_evidence_directory }} は正常に退避されました。{{ __rhel_post_check_archive_directory }}"
 

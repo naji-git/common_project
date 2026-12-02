@@ -5,6 +5,31 @@
     state: directory
     mode: "0755"
  
+- name: "Assert the target OS is a supported RHEL major version for memory usage check"
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'RedHat'
+      - ansible_facts['distribution_major_version'] in rhel_post_check_memory_usage_supported_major_versions
+    fail_msg: >-
+      メモリ使用率の取得に対応していない OS です
+      （os_family: {{ ansible_facts['os_family'] }} /
+      distribution: {{ ansible_facts['distribution'] }} /
+      major_version: {{ ansible_facts['distribution_major_version'] }}）。
+      対応バージョンは {{ rhel_post_check_memory_usage_supported_major_versions | join(', ') }} です。
+      新しいバージョンに対応する場合は roles/rhel_post_check/vars 配下に
+      {{ ansible_facts['distribution'] }}_{{ ansible_facts['distribution_major_version'] }}.yml
+      を追加し、rhel_post_check_memory_usage_supported_major_versions に追記してください。
+ 
+- name: "Include OS version specific memory usage command"
+  ansible.builtin.include_vars: "{{ lookup('first_found', __rhel_post_check_memory_usage_vars_params) }}"
+  vars:
+    __rhel_post_check_memory_usage_vars_params:
+      files:
+        - "{{ ansible_facts['distribution'] }}_{{ ansible_facts['distribution_major_version'] }}.yml"
+        - "{{ ansible_facts['os_family'] }}_{{ ansible_facts['distribution_major_version'] }}.yml"
+      paths:
+        - "{{ role_path }}/vars"
+ 
 # 過去ログを含めた sar 全体出力をエビデンス化するため command を使用
 - name: "Get sar CPU usage logs after patch"
   ansible.builtin.command: "sar -u"
@@ -17,11 +42,14 @@
     dest: "{{ rhel_post_check_patch_evidence_directory }}/cpu_usage_after"
     mode: "0644"
  
-# 当日の sar メモリログ全体をエビデンス化（CPUの sar -u と粒度を統一）するため command を使用
-- name: "Get sar memory usage logs after patch"
-  ansible.builtin.command: "sar -r"
+# 当日の sar -r の結果から時刻ごとの使用率を算出するパイプライン処理のため shell を使用
+# 取得コマンドは OS バージョンごとに vars/ で定義（出力は「HH:MM 使用率(%)」の形式）
+# sar が失敗すると標準出力が空になるため、空の場合に失敗とする（原因は標準エラー出力を確認）
+- name: "Get memory usage logs after patch"
+  ansible.builtin.shell: "{{ __rhel_post_check_memory_usage_command }}"
   register: __rhel_post_check_mem_usage
   changed_when: false
+  failed_when: __rhel_post_check_mem_usage['stdout'] | trim | length == 0
  
 - name: "Save memory usage logs to evidence file"
   ansible.builtin.copy:
@@ -105,31 +133,27 @@
         cpu_after_file = os.path.join(evidence_dir, "cpu_usage_after")
         cpu_before_val = get_sar_cpu(cpu_before_file)
         cpu_after_val = get_sar_cpu(cpu_after_file)
-        # --- 2. メモリ使用率 (sar -r の末尾データ行: %memused 列から取得) ---
+        # --- 2. メモリ使用率 (「HH:MM 使用率」形式の行の末尾から取得) ---
         def get_sar_mem(filepath):
             val = None
-            memused_offset = None
             if not os.path.exists(filepath):
                 return None
             with open(filepath, 'r') as f:
                 for line in f:
                     parts = line.strip().split()
-                    if not parts or parts[0] == "Linux":
+                    # 「HH:MM 使用率」の2列の行だけを対象にする（Average 行などは対象外）
+                    if len(parts) != 2:
                         continue
-                    if "%memused" in parts:
-                        # ヘッダー行における「末尾から何番目か」を記録
-                        memused_offset = len(parts) - 1 - parts.index("%memused")
+                    time_str = parts[0]
+                    if not (len(time_str) == 5 and time_str[:2].isdigit() and time_str[2] == ":" and time_str[3:].isdigit()):
                         continue
-                    if memused_offset is not None and len(parts) > memused_offset:
-                        try:
-                            # データ行でも末尾から同じオフセット位置を参照
-                            target_idx = len(parts) - 1 - memused_offset
-                            candidate = float(parts[target_idx])
-                            # %memused は必ず 0.0 ~ 100.0% の範囲に収まる
-                            if 0.0 <= candidate <= 100.0:
-                                val = candidate
-                        except ValueError:
-                            pass
+                    try:
+                        candidate = float(parts[1])
+                    except ValueError:
+                        continue
+                    # 使用率は 0.0 ~ 100.0% の範囲に収まる
+                    if 0.0 <= candidate <= 100.0:
+                        val = candidate
             return val
         mem_before_file = os.path.join(evidence_dir, "mem_usage_before")
         mem_after_file = os.path.join(evidence_dir, "mem_usage_after")

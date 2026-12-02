@@ -31,7 +31,35 @@
 # 事前リソース使用状況の確認
 # ==================================================
 # --------------------------------------------------
-# 1. CPU使用率確認
+# 1. OSバージョンの確認（メモリ使用率の取得コマンドの切り替え）
+# --------------------------------------------------
+- name: "Assert the target OS is a supported RHEL major version for memory usage check"
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'RedHat'
+      - ansible_facts['distribution_major_version'] in rhel_pre_check_memory_usage_supported_major_versions
+    fail_msg: >-
+      メモリ使用率の取得に対応していない OS です
+      （os_family: {{ ansible_facts['os_family'] }} /
+      distribution: {{ ansible_facts['distribution'] }} /
+      major_version: {{ ansible_facts['distribution_major_version'] }}）。
+      対応バージョンは {{ rhel_pre_check_memory_usage_supported_major_versions | join(', ') }} です。
+      新しいバージョンに対応する場合は roles/rhel_pre_check/vars 配下に
+      {{ ansible_facts['distribution'] }}_{{ ansible_facts['distribution_major_version'] }}.yml
+      を追加し、rhel_pre_check_memory_usage_supported_major_versions に追記してください。
+ 
+- name: "Include OS version specific memory usage command"
+  ansible.builtin.include_vars: "{{ lookup('first_found', __rhel_pre_check_memory_usage_vars_params) }}"
+  vars:
+    __rhel_pre_check_memory_usage_vars_params:
+      files:
+        - "{{ ansible_facts['distribution'] }}_{{ ansible_facts['distribution_major_version'] }}.yml"
+        - "{{ ansible_facts['os_family'] }}_{{ ansible_facts['distribution_major_version'] }}.yml"
+      paths:
+        - "{{ role_path }}/vars"
+ 
+# --------------------------------------------------
+# 2. CPU使用率確認
 # --------------------------------------------------
 # 過去ログを含めた sar 全体出力をエビデンス化するため command を使用
 - name: "Get sar CPU usage logs before patch"
@@ -46,13 +74,16 @@
     mode: "0644"
  
 # --------------------------------------------------
-# 2. メモリ使用率確認
+# 3. メモリ使用率確認
 # --------------------------------------------------
-# 当日の sar メモリログ全体をエビデンス化（CPUの sar -u と粒度を統一）するため command を使用
-- name: "Get sar memory usage logs before patch"
-  ansible.builtin.command: sar -r
+# 当日の sar -r の結果から時刻ごとの使用率を算出するパイプライン処理のため shell を使用
+# 取得コマンドは OS バージョンごとに vars/ で定義（出力は「HH:MM 使用率(%)」の形式）
+# sar が失敗すると標準出力が空になるため、空の場合に失敗とする（原因は標準エラー出力を確認）
+- name: "Get memory usage logs before patch"
+  ansible.builtin.shell: "{{ __rhel_pre_check_memory_usage_command }}"
   register: __rhel_pre_check_mem_usage
   changed_when: false
+  failed_when: __rhel_pre_check_mem_usage['stdout'] | trim | length == 0
  
 - name: "Save memory usage logs to evidence file"
   ansible.builtin.copy:
@@ -61,7 +92,7 @@
     mode: "0644"
  
 # --------------------------------------------------
-# 3. ディスク使用率確認
+# 4. ディスク使用率確認
 # --------------------------------------------------
 # システム全体のディスク構成・使用状況をエビデンス化するため command を使用
 - name: "Get disk usage logs before patch"

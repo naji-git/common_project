@@ -1,207 +1,99 @@
 ---
-- name: "Create evidence directory for post-check"
-  ansible.builtin.file:
-    path: "{{ rhel_post_check_patch_evidence_directory }}"
-    state: directory
-    mode: "0755"
+# ============================================================================
+# 作業ディレクトリ・作業日の設定
+# ============================================================================
+# パッチ作業のベースディレクトリ
+# システムごとに変更する場合は個別プロジェクトの group_vars/all.yml で共通変数 rhel_patch_rpm_directory を指定する
+rhel_post_check_base_directory: "{{ rhel_patch_base_directory | default('/home/ansible') }}"
  
-- name: "Assert the target OS is a supported RHEL major version for memory usage check"
-  ansible.builtin.assert:
-    that:
-      - ansible_facts['os_family'] == 'RedHat'
-      - ansible_facts['distribution_major_version'] in rhel_post_check_memory_usage_supported_major_versions
-    fail_msg: >-
-      メモリ使用率の取得に対応していない OS です
-      （os_family: {{ ansible_facts['os_family'] }} /
-      distribution: {{ ansible_facts['distribution'] }} /
-      major_version: {{ ansible_facts['distribution_major_version'] }}）。
-      対応バージョンは {{ rhel_post_check_memory_usage_supported_major_versions | join(', ') }} です。
-      新しいバージョンに対応する場合は roles/rhel_post_check/vars 配下に
-      {{ ansible_facts['distribution'] }}_{{ ansible_facts['distribution_major_version'] }}.yml
-      を追加し、rhel_post_check_memory_usage_supported_major_versions に追記してください。
+# パッチ作業証跡ディレクトリ
+rhel_post_check_patch_evidence_directory: "{{ rhel_post_check_base_directory }}/rhel_patch"
  
-- name: "Include OS version specific memory usage command"
-  ansible.builtin.include_vars: "{{ lookup('first_found', __rhel_post_check_memory_usage_vars_params) }}"
-  vars:
-    __rhel_post_check_memory_usage_vars_params:
-      files:
-        - "{{ ansible_facts['distribution'] }}_{{ ansible_facts['distribution_major_version'] }}.yml"
-        - "{{ ansible_facts['os_family'] }}_{{ ansible_facts['distribution_major_version'] }}.yml"
-      paths:
-        - "{{ role_path }}/vars"
+# パッチ（RPM）格納ディレクトリ（整理処理で削除する）
+rhel_post_check_rpm_directory: "{{ rhel_post_check_base_directory }}/patch"
  
-# 過去ログを含めた sar 全体出力をエビデンス化するため command を使用
-- name: "Get sar CPU usage logs after patch"
-  ansible.builtin.command: "sar -u"
-  register: __rhel_post_check_cpu_usage
-  changed_when: false
+# パッチ作業証跡の退避ディレクトリ（<YYYYMMDD>）の作成先、および patch_mythos* の検索先
+# /home/ansible 配下に作成・検索するため dirname を外し、ベースディレクトリそのものを指定
+__rhel_post_check_work_parent_directory: "{{ rhel_post_check_base_directory }}"
  
-- name: "Save CPU usage logs to evidence file"
-  ansible.builtin.copy:
-    content: "{{ __rhel_post_check_cpu_usage['stdout'] }}\n"
-    dest: "{{ rhel_post_check_patch_evidence_directory }}/cpu_usage_after"
-    mode: "0644"
+# ============================================================================
+# 作業日時（日本時間）の設定
+# ============================================================================
+# 対象サーバーのタイムゾーン（UTC または JST）に関係なく、日本時間（JST = UTC+9）の現在日時を求める。
+# ansible_facts['date_time']['iso8601'] は常に UTC のため、9時間を加えると、UTC・JST どちらのサーバーでも日本時間の日時になる。
+# （ansible_facts['date_time']['date'] はサーバーのタイムゾーンの日付で、UTC のサーバーでは日本時間と最大9時間ずれる）
+# ロール内部の判定用のため、通常は上書きしない
+__rhel_post_check_jst_now: >-
+  {{ ((ansible_facts['date_time']['iso8601'] | to_datetime('%Y-%m-%dT%H:%M:%SZ'))
+    + ('1970-01-01 09:00:00' | to_datetime - '1970-01-01 00:00:00' | to_datetime)).strftime('%Y-%m-%d %H:%M:%S') }}
  
-# 当日の sar -r の結果から時刻ごとの使用率を算出するパイプライン処理のため shell を使用
-# 取得コマンドは OS バージョンごとに vars/ で定義（出力は「HH:MM 使用率(%)」の形式）
-# sar が失敗すると標準出力が空になるため、空の場合に失敗とする（原因は標準エラー出力を確認）
-- name: "Get memory usage logs after patch"
-  ansible.builtin.shell: "{{ __rhel_post_check_memory_usage_command }}"
-  register: __rhel_post_check_mem_usage
-  changed_when: false
-  failed_when: __rhel_post_check_mem_usage['stdout'] | trim | length == 0
+# 日本時間の日付（YYYYMMDD）。SAM 監視ログのファイル名、<日付>_linkrestore に使用
+__rhel_post_check_jst_date: "{{ __rhel_post_check_jst_now[:10] | replace('-', '') }}"
  
-- name: "Save memory usage logs to evidence file"
-  ansible.builtin.copy:
-    content: "{{ __rhel_post_check_mem_usage['stdout'] }}\n"
-    dest: "{{ rhel_post_check_patch_evidence_directory }}/mem_usage_after"
-    mode: "0644"
+# 日本時間の当日 0:00 の UNIX 時刻（UTC のエポック秒）。DISABLE ファイルの当日判定に使用
+__rhel_post_check_jst_today_start_epoch: "{{ ((ansible_facts['date_time']['epoch'] | int + 32400) // 86400) * 86400 - 32400 }}"
  
-# システム全体のディスク構成・使用状況をエビデンス化するため command を使用
-- name: "Get entire disk usage logs after patch"
-  ansible.builtin.command: "df -h"
-  register: __rhel_post_check_disk_usage
-  changed_when: false
+# 作業日（退避ディレクトリ名 <YYYYMMDD> に使用）
+# 既定では日本時間（JST）の実行日を YYYYMMDD 形式で取得する。固定したい場合は個別プロジェクトの group_vars で指定する
+rhel_post_check_patch_work_day: "{{ __rhel_post_check_jst_date }}"
  
-- name: "Save disk usage logs to evidence file"
-  ansible.builtin.copy:
-    content: "{{ __rhel_post_check_disk_usage['stdout'] }}\n"
-    dest: "{{ rhel_post_check_patch_evidence_directory }}/disk_usage_after"
-    mode: "0644"
+# ============================================================================
+# メモリ使用率の取得の設定
+# ============================================================================
+# メモリ使用率の取得に対応する RHEL のメジャーバージョン
+# 取得コマンドは OS バージョンごとに異なるため vars/<distribution>_<major_version>.yml で定義する。
+# 新しいバージョンに対応する際は vars 配下にファイルを追加し、このリストに追記する。
+rhel_post_check_memory_usage_supported_major_versions:
+  - "7"
+  - "8"
+  - "9"
+# ============================================================================
+# ca-certificates（e-ninsho CA）復旧の設定
+# ============================================================================
+# Java の cacerts のパスワード
+# rhel_post_check_java_keystore_passwordをAAPの認証情報で設定
  
-- name: "Check if pre-check resource usage files exist"
-  ansible.builtin.stat:
-    path: "{{ rhel_post_check_patch_evidence_directory }}/{{ item }}"
-  loop:
-    - "cpu_usage_before"
-    - "mem_usage_before"
-    - "disk_usage_before"
-  register: __rhel_post_check_usage_before_stats
+# ============================================================================
+# ServerProtect for Linux カーネルフックモジュール差し替えの設定
+# ============================================================================
+# 運用者が事前に資材アーカイブを配置しているディレクトリ
+rhel_post_check_splx_source_directory: "/tmp"
  
-- name: "Display warning when pre-check resource usage file does not exist"
-  ansible.builtin.debug:
-    msg: >-
-      [WARNING] {{ item['item'] }} が存在しません ({{ rhel_post_check_patch_evidence_directory }}/{{ item['item'] }})。
-      {{ item['item'] }} に対応するリソース比較確認をスキップします。事前確認の実施有無を確認してください。
-  loop: "{{ __rhel_post_check_usage_before_stats['results'] }}"
-  loop_control:
-    label: "{{ item['item'] }}"
-  when: not (item['stat']['exists'] | bool)
+# ServerProtect カーネルモジュールの作業先ディレクトリ
+rhel_post_check_splx_directory: "/opt/TrendMicro/SProtectLinux/SPLX.module"
  
-- name: "Compare resource usage with pre-patch status"
-  when: __rhel_post_check_usage_before_stats['results'] | selectattr('stat.exists', 'equalto', true) | list | length > 0
-  block:
-    # 既存エビデンスファイルの解析・数値パースおよび差分計算をPythonで一括処理するため shell を使用
-    - name: "Analyze resource usage comparison with pre-patch status"
-      ansible.builtin.shell: |
-        "{{ ansible_facts['python']['executable'] | default('python3') }}" - << 'EOF'
-        # -*- coding: utf-8 -*-
-        import os
-        import datetime
-        evidence_dir = "{{ rhel_post_check_patch_evidence_directory }}"
-        def get_file_mtime_str(path):
-            if os.path.exists(path):
-                ts = os.path.getmtime(path)
-                return datetime.datetime.fromtimestamp(ts).strftime("%H:%M:%S")
-            return "N/A"
-        # --- 1. CPU使用率 (sar -u の末尾データ行: %idle 列から算出) ---
-        def get_sar_cpu(filepath):
-            val = None
-            idle_offset = None
-            if not os.path.exists(filepath):
-                return None
-            with open(filepath, 'r') as f:
-                for line in f:
-                    parts = line.strip().split()
-                    if not parts or parts[0] == "Linux":
-                        continue
-                    if "%idle" in parts:
-                        # 末尾からの逆引きオフセットを記録（AM/PM有無での前方ズレを防止）
-                        idle_offset = len(parts) - 1 - parts.index("%idle")
-                        continue
-                    if idle_offset is not None and len(parts) > idle_offset:
-                        try:
-                            # 後ろから idle_offset 番目の要素を取得
-                            target_idx = len(parts) - 1 - idle_offset
-                            idle_val = float(parts[target_idx])
-                            if 0.0 <= idle_val <= 100.0:
-                                val = 100.0 - idle_val
-                        except ValueError:
-                            pass
-            return val
-        cpu_before_file = os.path.join(evidence_dir, "cpu_usage_before")
-        cpu_after_file = os.path.join(evidence_dir, "cpu_usage_after")
-        cpu_before_val = get_sar_cpu(cpu_before_file)
-        cpu_after_val = get_sar_cpu(cpu_after_file)
-        # --- 2. メモリ使用率 (「HH:MM 使用率」形式の行の末尾から取得) ---
-        def get_sar_mem(filepath):
-            val = None
-            if not os.path.exists(filepath):
-                return None
-            with open(filepath, 'r') as f:
-                for line in f:
-                    parts = line.strip().split()
-                    # 「HH:MM 使用率」の2列の行だけを対象にする（Average 行などは対象外）
-                    if len(parts) != 2:
-                        continue
-                    time_str = parts[0]
-                    if not (len(time_str) == 5 and time_str[:2].isdigit() and time_str[2] == ":" and time_str[3:].isdigit()):
-                        continue
-                    try:
-                        candidate = float(parts[1])
-                    except ValueError:
-                        continue
-                    # 使用率は 0.0 ~ 100.0% の範囲に収まる
-                    if 0.0 <= candidate <= 100.0:
-                        val = candidate
-            return val
-        mem_before_file = os.path.join(evidence_dir, "mem_usage_before")
-        mem_after_file = os.path.join(evidence_dir, "mem_usage_after")
-        mem_before_val = get_sar_mem(mem_before_file)
-        mem_after_val = get_sar_mem(mem_after_file)
-        # --- 3. ディスク(/)使用率 (df -h のマウントポイント / 行から取得) ---
-        def get_disk_root(filepath):
-            val = None
-            if not os.path.exists(filepath):
-                return None
-            with open(filepath, 'r') as f:
-                for line in f:
-                    parts = line.strip().split()
-                    if parts and parts[-1] == "/":
-                        for part in reversed(parts[:-1]):
-                            if part.endswith("%"):
-                                try:
-                                    val = float(part.replace("%", ""))
-                                    break
-                                except ValueError:
-                                    pass
-            return val
-        disk_before_file = os.path.join(evidence_dir, "disk_usage_before")
-        disk_after_file = os.path.join(evidence_dir, "disk_usage_after")
-        disk_before_val = get_disk_root(disk_before_file)
-        disk_after_val = get_disk_root(disk_after_file)
-        def format_diff(before, after):
-            if before is None or after is None:
-                b_str = "{0:.2f}%".format(before) if before is not None else "None"
-                a_str = "{0:.2f}%".format(after) if after is not None else "None"
-                return "データ取得不可 (パッチ適用前: {0}, パッチ適用後: {1})".format(b_str, a_str)
-            diff = after - before
-            sign = "+" if diff > 0 else ""
-            return "パッチ適用前: {0:.2f}% -> パッチ適用後: {1:.2f}% (増減: {2}{3:.2f}%)".format(before, after, sign, diff)
-        if os.path.exists(cpu_before_file):
-            print("=== CPU使用率 ===")
-            print(format_diff(cpu_before_val, cpu_after_val))
-        if os.path.exists(mem_before_file):
-            print("=== メモリ使用率 ===")
-            print(format_diff(mem_before_val, mem_after_val))
-        if os.path.exists(disk_before_file):
-            print("=== ディスク(/)使用率 ===")
-            print(format_diff(disk_before_val, disk_after_val))
-        EOF
-      register: __rhel_post_check_comparison_result
-      changed_when: false
+# 旧カーネルモジュールファイルの退避先ディレクトリ
+rhel_post_check_splx_backup_directory: "{{ rhel_post_check_splx_directory }}/old"
  
-    - name: "Display resource usage comparison"
-      ansible.builtin.debug:
-        msg: "{{ __rhel_post_check_comparison_result['stdout_lines'] }}"
+# 退避先ディレクトリのパーミッション（元の手動手順 mkdir -m 777 に合わせている）
+# 0777 は全ユーザーが読み書き実行できるため、セキュリティポリシー上問題がある場合は担当者と合意のうえ上書きする
+rhel_post_check_splx_backup_mode: "0777"
+ 
+# splx サービス稼働確認の最大試行回数
+# /etc/init.d/splx restart は数秒で完了する想定。5回 x 10秒 = 最大50秒待機する
+rhel_post_check_splx_status_retries: 5
+ 
+# 稼働確認の試行間隔（秒）
+rhel_post_check_splx_status_delay: 10
+ 
+# 完了マーカーファイルのパス
+# 稼働確認に成功した後にだけ書き込み、同一アーカイブの再適用時に再展開をスキップするために使う
+# 旧 rhel_splx_kernel_module ロールで適用済みのホストでも引き継げるよう、ファイル名は旧ロールと同じにしている
+rhel_post_check_splx_marker_path: "{{ rhel_post_check_splx_directory }}/.rhel_splx_kernel_module_applied"
+ 
+# ----------------------------------------------------------------------------
+# 任意の上書き変数（既定値のままで自動検出される）
+# ----------------------------------------------------------------------------
+# アーカイブのファイル名
+# 既定では source_dir 内の splx_kernel_module-*.tar.gz が1件だけの場合に自動使用する
+# 複数存在する場合やファイル名がパターンと異なる場合は明示する
+rhel_post_check_splx_archive: ""
+ 
+# アーカイブ展開後に存在すべきファイル名のリスト（作業先ディレクトリからの相対パス）
+# 既定ではアーカイブの内容（tar --list）から自動検出する
+rhel_post_check_splx_expected_files: []
+ 
+# 退避する旧モジュールファイル名のリスト（作業先ディレクトリからの相対パス）
+# 既定では「作業先ディレクトリの既存ファイル」から「新アーカイブ」と「展開されるファイル」を除いたものを自動検出する
+rhel_post_check_splx_old_files: []
 

@@ -5,6 +5,4 @@
 # LANG=C は sar の出力を英語・24 時間表記に固定するために指定する。
 __rhel_post_check_memory_usage_command: >-
   LANG=C sar -r -f /var/log/sa/sa$(date '+%Y%m%d')
-  | grep -vE 'Linux|kbmemfree|$^'
-  | awk '{printf "%s %4.2f\n", $1, (($2 + $4 - $3) * 100) / ($2 + $4)}'
-  | cut -c -5,9-
+  | awk '$1 ~ /^[0-9]{2}:[0-9]{2}:[0-9]{2}$/ && ($2 + $4) > 0 { printf "%s %4.2f\n", substr($1, 1, 5), (($2 + $4 - $3) * 100) / ($2 + $4) }'

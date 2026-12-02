@@ -30,7 +30,7 @@
     - name: "Find module archive in source directory when not explicitly specified"
       become: true
       ansible.builtin.find:
-        paths: "{{ rhel_post_check_splx_source_dir }}"
+        paths: "{{ rhel_post_check_splx_source_directory }}"
         patterns: "splx_kernel_module-*.tar.gz"
         file_type: file
       register: __rhel_post_check_splx_found_archives
@@ -41,7 +41,7 @@
         that:
           - __rhel_post_check_splx_found_archives['files'] | length == 1
         fail_msg: >-
-          {{ rhel_post_check_splx_source_dir }} 内で
+          {{ rhel_post_check_splx_source_directory }} 内で
           splx_kernel_module-*.tar.gz に一致するファイルが
           {{ __rhel_post_check_splx_found_archives['files'] | length }} 件見つかりました
           （1件である必要があります）。
@@ -74,7 +74,7 @@
     - name: "Stat source archive"
       become: true
       ansible.builtin.stat:
-        path: "{{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}"
+        path: "{{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}"
         checksum_algorithm: sha256
         get_mime: false
       register: __rhel_post_check_splx_src_stat
@@ -86,24 +86,24 @@
           - __rhel_post_check_splx_src_stat['stat']['isreg']
           - __rhel_post_check_splx_src_stat['stat']['readable']
         fail_msg: >-
-          資材ファイル {{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }} が
+          資材ファイル {{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }} が
           存在しないか、通常ファイルではないか、読み取り不可です。
           事前準備手順に従い資材を配置してください。
  
     - name: "Stat work directory"
       become: true
       ansible.builtin.stat:
-        path: "{{ rhel_post_check_splx_dir }}"
+        path: "{{ rhel_post_check_splx_directory }}"
         get_checksum: false
-      register: __rhel_post_check_splx_dir_stat
+      register: __rhel_post_check_splx_directory_stat
  
     - name: "Assert work directory exists and is a directory"
       ansible.builtin.assert:
         that:
-          - __rhel_post_check_splx_dir_stat['stat']['exists']
-          - __rhel_post_check_splx_dir_stat['stat']['isdir']
+          - __rhel_post_check_splx_directory_stat['stat']['exists']
+          - __rhel_post_check_splx_directory_stat['stat']['isdir']
         fail_msg: >-
-          作業先ディレクトリ {{ rhel_post_check_splx_dir }} が
+          作業先ディレクトリ {{ rhel_post_check_splx_directory }} が
           存在しないか、ディレクトリではありません。
           ServerProtect のインストール状態を確認してください。
  
@@ -167,7 +167,7 @@
               - "tar"
               - "--list"
               - "--gzip"
-              - "--file={{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}"
+              - "--file={{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}"
           register: __rhel_post_check_splx_archive_list_skip
           changed_when: false
           check_mode: false
@@ -186,7 +186,7 @@
         - name: "Stat expected files to detect marker inconsistency"
           become: true
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_expected_file }}"
+            path: "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_expected_file }}"
             get_checksum: false
           register: __rhel_post_check_splx_expected_stat_results
           loop: "{{ __rhel_post_check_splx_expected_files | default([]) }}"
@@ -226,7 +226,7 @@
               - "tar"
               - "--list"
               - "--gzip"
-              - "--file={{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}"
+              - "--file={{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}"
           register: __rhel_post_check_splx_archive_list
           changed_when: false
           check_mode: false
@@ -241,7 +241,7 @@
               - "--list"
               - "--verbose"
               - "--gzip"
-              - "--file={{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}"
+              - "--file={{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}"
           register: __rhel_post_check_splx_archive_verbose
           changed_when: false
           check_mode: false
@@ -255,7 +255,7 @@
                 | list | length == 0
             fail_msg: >-
               アーカイブに絶対パスエントリが含まれています。資材が正規のものか確認してください。
-              アーカイブ: {{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}
+              アーカイブ: {{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}
  
         - name: "Assert archive contains no path traversal entries"
           ansible.builtin.assert:
@@ -267,7 +267,7 @@
             fail_msg: >-
               アーカイブに親ディレクトリ参照（../）を含むエントリがあります。
               資材が正規のものか確認してください。
-              アーカイブ: {{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}
+              アーカイブ: {{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}
  
         - name: "Assert archive contains no symlinks pointing to dangerous locations"
           ansible.builtin.assert:
@@ -281,7 +281,7 @@
             fail_msg: >-
               アーカイブに絶対パスまたは親ディレクトリを参照するシンボリックリンクが含まれています。
               資材が正規のものか確認してください。
-              アーカイブ: {{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}
+              アーカイブ: {{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}
  
         - name: "Resolve expected files list from archive contents"
           ansible.builtin.set_fact:
@@ -297,7 +297,7 @@
         - name: "Find existing regular files in work directory for old file auto-detection"
           become: true
           ansible.builtin.find:
-            paths: "{{ rhel_post_check_splx_dir }}"
+            paths: "{{ rhel_post_check_splx_directory }}"
             file_type: file
             recurse: false
           register: __rhel_post_check_splx_existing_files
@@ -326,7 +326,7 @@
         - name: "Stat archive at work directory destination"
           become: true
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_archive }}"
+            path: "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_archive }}"
             checksum_algorithm: sha256
             get_mime: false
           register: __rhel_post_check_splx_dest_stat
@@ -339,18 +339,18 @@
                 __rhel_post_check_splx_dest_stat['stat']['checksum'] == __rhel_post_check_splx_src_checksum
             fail_msg: >-
               コピー先に同名・異なる内容のアーカイブが存在します。上書きを中止します。
-              コピー先: {{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_archive }}
+              コピー先: {{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_archive }}
               コピー元 SHA-256: {{ __rhel_post_check_splx_src_checksum }}
               コピー先 SHA-256: {{ __rhel_post_check_splx_dest_stat['stat']['checksum'] | default('取得不可') }}
               コピー先のファイルを確認し、不要であれば手動で削除してから再実行してください。
  
-        # remote_src: true でサーバー上の source_dir から同サーバー上の作業先へコピーする。
+        # remote_src: true でサーバー上の source_directory から同サーバー上の作業先へコピーする。
         # mode: preserve で元ファイルのパーミッションを引き継ぐ（owner/group は root:root になる）
         - name: "Copy module archive to work directory"
           become: true
           ansible.builtin.copy:
-            src: "{{ rhel_post_check_splx_source_dir }}/{{ __rhel_post_check_splx_archive }}"
-            dest: "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_archive }}"
+            src: "{{ rhel_post_check_splx_source_directory }}/{{ __rhel_post_check_splx_archive }}"
+            dest: "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_archive }}"
             remote_src: true
             mode: preserve
           when: not (__rhel_post_check_splx_dest_stat['stat']['exists'] | bool)
@@ -362,15 +362,15 @@
         - name: "Extract module archive in work directory"
           become: true
           ansible.builtin.unarchive:
-            src: "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_archive }}"
-            dest: "{{ rhel_post_check_splx_dir }}"
+            src: "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_archive }}"
+            dest: "{{ rhel_post_check_splx_directory }}"
             remote_src: true
           when: not ansible_check_mode
  
         - name: "Stat expected files after extraction"
           become: true
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_expected_file }}"
+            path: "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_expected_file }}"
             get_checksum: false
           register: __rhel_post_check_splx_post_extract_stat
           loop: "{{ __rhel_post_check_splx_expected_files }}"
@@ -402,32 +402,32 @@
         - name: "Stat backup directory path"
           become: true
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_splx_backup_dir }}"
+            path: "{{ rhel_post_check_splx_backup_directory }}"
             get_checksum: false
             follow: false
-          register: __rhel_post_check_splx_backup_dir_stat
+          register: __rhel_post_check_splx_backup_directory_stat
  
         - name: "Assert backup directory path is not a regular file or symlink"
           ansible.builtin.assert:
             that:
               - >-
-                not __rhel_post_check_splx_backup_dir_stat['stat']['exists'] or
-                __rhel_post_check_splx_backup_dir_stat['stat']['isdir']
+                not __rhel_post_check_splx_backup_directory_stat['stat']['exists'] or
+                __rhel_post_check_splx_backup_directory_stat['stat']['isdir']
             fail_msg: >-
-              退避先 {{ rhel_post_check_splx_backup_dir }} が通常ファイルまたはシンボリックリンクです。
+              退避先 {{ rhel_post_check_splx_backup_directory }} が通常ファイルまたはシンボリックリンクです。
               ディレクトリとして使用できません。手動で確認してください。
  
         - name: "Create backup directory with required permissions"
           become: true
           ansible.builtin.file:
-            path: "{{ rhel_post_check_splx_backup_dir }}"
+            path: "{{ rhel_post_check_splx_backup_directory }}"
             state: directory
             mode: "{{ rhel_post_check_splx_backup_mode }}"
  
         - name: "Stat old files at source (work directory)"
           become: true
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_old_file }}"
+            path: "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_old_file }}"
             get_checksum: false
           register: __rhel_post_check_splx_old_src_stats
           loop: "{{ __rhel_post_check_splx_old_files }}"
@@ -437,7 +437,7 @@
         - name: "Stat old files at backup destination"
           become: true
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_splx_backup_dir }}/{{ __rhel_post_check_splx_old_file }}"
+            path: "{{ rhel_post_check_splx_backup_directory }}/{{ __rhel_post_check_splx_old_file }}"
             get_checksum: false
           register: __rhel_post_check_splx_old_dest_stats
           loop: "{{ __rhel_post_check_splx_old_files }}"
@@ -467,7 +467,7 @@
                      | selectattr('stat.exists')
                      | map(attribute='__rhel_post_check_splx_old_file') | list
                    ) | join(', ') }}
-              退避先 {{ rhel_post_check_splx_backup_dir }} を手動で確認し、
+              退避先 {{ rhel_post_check_splx_backup_directory }} を手動で確認し、
               不要であれば削除してから再実行してください。
  
         - name: "Assert no old files are entirely missing from both source and backup"
@@ -511,8 +511,8 @@
           ansible.builtin.command:
             argv:
               - "mv"
-              - "{{ rhel_post_check_splx_dir }}/{{ __rhel_post_check_splx_old_file }}"
-              - "{{ rhel_post_check_splx_backup_dir }}/{{ __rhel_post_check_splx_old_file }}"
+              - "{{ rhel_post_check_splx_directory }}/{{ __rhel_post_check_splx_old_file }}"
+              - "{{ rhel_post_check_splx_backup_directory }}/{{ __rhel_post_check_splx_old_file }}"
           loop: "{{ __rhel_post_check_splx_files_to_backup }}"
           loop_control:
             loop_var: __rhel_post_check_splx_old_file

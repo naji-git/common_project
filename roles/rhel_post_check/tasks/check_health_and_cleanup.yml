@@ -10,12 +10,12 @@
 - name: "Verify patch storage directory is removed"
   ansible.builtin.stat:
     path: "{{ rhel_post_check_rpm_directory }}"
-  register: __rhel_post_check_patch_dir_stat
+  register: __rhel_post_check_patch_directory_stat
  
 - name: "Assert patch storage directory does not exist"
   ansible.builtin.assert:
     that:
-      - not __rhel_post_check_patch_dir_stat['stat']['exists']
+      - not __rhel_post_check_patch_directory_stat['stat']['exists']
     fail_msg: >-
       [ERROR] {{ rhel_post_check_rpm_directory }} の削除に失敗しました。ファイルが他プロセスに使用されていないか、パーミッションを確認して手動で削除してください。
     success_msg: "[OK] {{ rhel_post_check_rpm_directory }} は正常に削除されました。"
@@ -25,7 +25,7 @@
 # ==================================================
 - name: "Find patch_mythos directories or files"
   ansible.builtin.find:
-    paths: "{{ __rhel_post_check_work_parent_dir }}"
+    paths: "{{ __rhel_post_check_work_parent_directory }}"
     patterns: "patch_mythos*"
     file_type: any
   register: __rhel_post_check_mythos_targets
@@ -41,9 +41,9 @@
     path: "{{ rhel_post_check_patch_evidence_directory }}"
   register: __rhel_post_check_rhel_patch_stat
  
-- name: "Archive and cleanup rhel_post_check_patch_evidence_directory directory"
+- name: "Archive rhel_post_check_patch_evidence_directory directory contents"
   vars:
-    __rhel_post_check_archive_directory: "{{ __rhel_post_check_work_parent_dir }}/{{ rhel_post_check_patch_work_day }}"
+    __rhel_post_check_archive_directory: "{{ __rhel_post_check_work_parent_directory }}/{{ rhel_post_check_patch_work_day }}"
   when: __rhel_post_check_rhel_patch_stat['stat']['exists'] | bool
   block:
  
@@ -54,26 +54,27 @@
         mode: "0755"
  
     # ワイルドカード展開を伴う一括移動のため shell を使用
+    # 失敗してもここでは止めず、後続の assert で結果を判定して手動対応を案内するメッセージを表示する
     - name: "Move contents from rhel_post_check_patch_evidence_directory to archive directory"
       ansible.builtin.shell: >-
         mv "{{ rhel_post_check_patch_evidence_directory }}"/* "{{ __rhel_post_check_archive_directory }}/"
-      changed_when: true
+      register: __rhel_post_check_archive_move
+      changed_when: __rhel_post_check_archive_move['rc'] == 0
+      failed_when: false
  
-    - name: "Remove rhel_post_check_patch_evidence_directory directory"
-      ansible.builtin.file:
-        path: "{{ rhel_post_check_patch_evidence_directory }}"
-        state: absent
+    - name: "Find files remaining in rhel_post_check_patch_evidence_directory after move"
+      ansible.builtin.find:
+        paths: "{{ rhel_post_check_patch_evidence_directory }}"
+        file_type: any
+        hidden: true
+      register: __rhel_post_check_archive_remaining
  
-    - name: "Verify rhel_post_check_patch_evidence_directory directory is removed"
-      ansible.builtin.stat:
-        path: "{{ rhel_post_check_patch_evidence_directory }}"
-      register: __rhel_post_check_rhel_patch_check
- 
-    - name: "Assert rhel_post_check_patch_evidence_directory directory is removed"
+    - name: "Assert rhel_post_check_patch_evidence_directory contents are archived"
       ansible.builtin.assert:
         that:
-          - not __rhel_post_check_rhel_patch_check['stat']['exists']
+          - __rhel_post_check_archive_move['rc'] == 0
+          - __rhel_post_check_archive_remaining['matched'] | int == 0
         fail_msg: >-
-          [ERROR] {{ rhel_post_check_patch_evidence_directory }} の削除に失敗しました。残存ファイルを確認の上、手動で退避または削除を実施してください。
+          [ERROR] {{ rhel_post_check_patch_evidence_directory }} の退避に失敗しました。残存ファイルを確認の上、手動で退避を実施してください。
         success_msg: "[OK] {{ rhel_post_check_patch_evidence_directory }} は正常に退避されました。{{ __rhel_post_check_archive_directory }}"
 

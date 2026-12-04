@@ -23,21 +23,25 @@
  
 # --------------------------------------------------
 # 2. yum.conf / dnf.conf 修正
-# ※ コメントアウトされた exclude 行が存在する場合のみ解除
+# ※ exclude=kernel* redhat-release* の行が有効行（コメントアウトされていない行）になっている場合のみ実行
+# ※ 上記以外の exclude 行（kernel* のみ、他のパッケージを含む行など）は対象外
 # --------------------------------------------------
-- name: "Check if commented-out exclude directive exists"
+- name: "Check if active exclude directive exists"
   ansible.builtin.lineinfile:
     path: "{{ __rhel_pre_check_target_pkg_conf }}"
-    regexp: '^\s*[#;]+\s*exclude\s*=.*kernel.*'
+    regexp: '^\s*exclude\s*=\s*kernel\*\s+redhat-release\*\s*$'
     state: absent
   check_mode: true
   register: __rhel_pre_check_check_exclude
   changed_when: false
  
-- name: "Modify package manager configuration when commented-out exclude is present"
+- name: "Modify package manager configuration when active exclude is present"
   when:
     - __rhel_pre_check_check_exclude['found'] is defined
     - __rhel_pre_check_check_exclude['found'] > 0
+  vars:
+    __rhel_pre_check_target_pkg_conf_changed: >-
+      {{ rhel_pre_check_patch_evidence_directory }}/{{ __rhel_pre_check_target_pkg_conf | basename }}_changed
   block:
     - name: "Update installonly_limit value to 2"
       ansible.builtin.lineinfile:
@@ -45,15 +49,52 @@
         regexp: '^\s*installonly_limit\s*='
         line: "installonly_limit=2"
         state: present
- 
       become: true
-    - name: "Uncomment exclude directive in configuration file"
+ 
+    - name: "Comment out active exclude directive in configuration file"
       ansible.builtin.replace:
         path: "{{ __rhel_pre_check_target_pkg_conf }}"
-        regexp: '^\s*[#;]+\s*(exclude\s*=.*kernel.*)'
-        replace: '\1'
- 
+        regexp: '^([ \t]*)(exclude[ \t]*=[ \t]*kernel\*[ \t]+redhat-release\*[ \t\r]*)$'
+        replace: '\1#\2'
       become: true
+ 
+    - name: "Save modified package manager configuration to evidence file"
+      ansible.builtin.copy:
+        src: "{{ __rhel_pre_check_target_pkg_conf }}"
+        dest: "{{ __rhel_pre_check_target_pkg_conf_changed }}"
+        remote_src: true
+        mode: "0644"
+ 
+    - name: "Read saved modified package manager configuration"
+      ansible.builtin.slurp:
+        src: "{{ __rhel_pre_check_target_pkg_conf_changed }}"
+      register: __rhel_pre_check_pkg_conf_changed_slurp
+ 
+    - name: "Assert exclude is disabled and installonly_limit is 2 in modified configuration"
+      vars:
+        __rhel_pre_check_pkg_conf_changed_lines: >-
+          {{ (__rhel_pre_check_pkg_conf_changed_slurp['content'] | b64decode).splitlines() }}
+        __rhel_pre_check_installonly_limit_lines: >-
+          {{ __rhel_pre_check_pkg_conf_changed_lines | select('match', '^\s*installonly_limit\s*=') | list }}
+      ansible.builtin.assert:
+        that:
+          - >-
+            __rhel_pre_check_pkg_conf_changed_lines
+            | select('match', '^\s*exclude\s*=\s*kernel\*\s+redhat-release\*\s*$') | list | length == 0
+          - >-
+            __rhel_pre_check_installonly_limit_lines
+            | select('match', '^\s*installonly_limit\s*=\s*2\s*$') | list | length == 1
+          - >-
+            __rhel_pre_check_installonly_limit_lines | length == 1
+        fail_msg: >-
+          [ERROR] {{ __rhel_pre_check_target_pkg_conf }} の修正後の内容が想定と異なります
+          （保存先: {{ __rhel_pre_check_target_pkg_conf_changed }}）。
+          exclude がコメントアウトされていること、installonly_limit=2 が1行だけ有効になっていることを確認し、
+          {{ __rhel_pre_check_target_pkg_conf }} を手動で修正してください。
+        success_msg: >-
+          [OK] {{ __rhel_pre_check_target_pkg_conf }} を修正しました（exclude を無効化、installonly_limit=2）。
+          修正後の内容は {{ __rhel_pre_check_target_pkg_conf_changed }} に保存しています。
+ 
 # --------------------------------------------------
 # 3. パッケージ一覧取得 (rpm -qa | sort -n)
 # --------------------------------------------------
@@ -69,43 +110,4 @@
     content: "{{ __rhel_pre_check_rpm_qa_result['stdout'] }}\n"
     dest: "{{ rhel_pre_check_patch_evidence_directory }}/rpm_qa_before"
     mode: "0644"
- 
-# --------------------------------------------------
-# 4. yumリポジトリ参照設定確認・修正
-# --------------------------------------------------
-- name: "Search repo files containing enabled=1"
-  ansible.builtin.shell: >-
-    grep -l '^\s*enabled\s*=\s*1' /etc/yum.repos.d/*.repo || true
-  register: __rhel_pre_check_enabled_repos
-  changed_when: false
- 
-- name: "Backup and disable repositories when enabled=1 exists"
-  when: __rhel_pre_check_enabled_repos['stdout_lines'] | length > 0
-  block:
-    - name: "Backup repo files to evidence directory before modification"
-      ansible.builtin.copy:
-        src: "{{ item }}"
-        dest: "{{ rhel_pre_check_patch_evidence_directory }}/{{ item | basename }}_before"
-        remote_src: true
-        mode: "0644"
-      loop: "{{ __rhel_pre_check_enabled_repos['stdout_lines'] }}"
- 
-    - name: "Disable repositories by changing enabled=1 to enabled=0"
-      ansible.builtin.replace:
-        path: "{{ item }}"
-        regexp: '^(\s*enabled\s*=\s*)1'
-        replace: '\g<1>0'
-      become: true
-      loop: "{{ __rhel_pre_check_enabled_repos['stdout_lines'] }}"
- 
-    - name: "Verify all repositories are disabled"
-      ansible.builtin.command: yum repolist all
-      become: true
-      register: __rhel_pre_check_repolist_result
-      changed_when: false
-      # 出力一覧に "enabled" ステータスが1件も残っていないことを判定
-      failed_when: >-
-        __rhel_pre_check_repolist_result['stdout_lines'] |
-        select('match', '^.*(enabled:|\senabled\s).*$') |
-        list | length > 0
 

@@ -54,6 +54,24 @@
           {{ __rhel_post_check_ca_target_aliases
             | select('in', __rhel_post_check_ca_current_alias_fp_map.keys() | list)
             | list }}
+        __rhel_post_check_ca_missing_aliases: >-
+          {%- set result = [] -%}
+          {%- for alias in __rhel_post_check_ca_target_aliases -%}
+            {%- if alias | lower not in __rhel_post_check_ca_current_alias_fp_map -%}
+              {%- set _ = result.append(alias) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ result }}
+        __rhel_post_check_ca_mismatched_aliases: >-
+          {%- set result = [] -%}
+          {%- for alias in __rhel_post_check_ca_target_aliases -%}
+            {%- if (alias | lower in __rhel_post_check_ca_current_alias_fp_map)
+                and ((__rhel_post_check_ca_before_alias_fp_map[alias | lower] | default(''))
+                  != (__rhel_post_check_ca_current_alias_fp_map[alias | lower] | default(''))) -%}
+              {%- set _ = result.append(alias) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ result }}
       block:
  
         # command -v によるコマンド置換と readlink -f を1回で実行するため shell を使用
@@ -70,29 +88,34 @@
               - __rhel_post_check_ca_java_path['rc'] == 0
               - __rhel_post_check_ca_java_path['stdout'] | trim | length > 0
             fail_msg: >-
-              [ERROR] java が見つかりません。{{ rhel_post_check_patch_evidence_directory }} 配下の退避証明書は存在するため、
+              [ERROR] java が見つかりません。{{ rhel_post_check_ca_certificates_export_directory }} 配下の退避証明書は存在するため、
               Java の導入状態を確認し、ca-certificates（{{ __rhel_post_check_ca_target_aliases | join(', ') }}）を手動で再インポートしてください。
             quiet: true
  
+        # エイリアスが多いとループの出力が長くなるため no_log で抑止し、次の assert で欠損ファイルを一括報告する
         - name: "Check if pre-patch ca-certificates export files exist"
           ansible.builtin.stat:
-            path: "{{ rhel_post_check_patch_evidence_directory }}/{{ item }}_before.crt"
+            path: "{{ rhel_post_check_ca_certificates_export_directory }}/{{ item }}_before.crt"
           loop: "{{ __rhel_post_check_ca_target_aliases }}"
           loop_control:
             label: "{{ item }}"
           register: __rhel_post_check_ca_cert_stats
+          no_log: true
  
         - name: "Assert all pre-patch ca-certificates export files exist"
+          vars:
+            __rhel_post_check_ca_missing_export_aliases: >-
+              {{ __rhel_post_check_ca_cert_stats['results']
+                | rejectattr('stat.exists', 'equalto', true)
+                | map(attribute='item') | list }}
           ansible.builtin.assert:
             that:
-              - item['stat']['exists'] | bool
+              - __rhel_post_check_ca_missing_export_aliases | length == 0
             fail_msg: >-
-              [ERROR] 退避証明書ファイル {{ rhel_post_check_patch_evidence_directory }}/{{ item['item'] }}_before.crt が存在しません。
+              [ERROR] 退避証明書ファイルが存在しません（エイリアス: {{ __rhel_post_check_ca_missing_export_aliases | join(', ') }}）。
+              {{ rhel_post_check_ca_certificates_export_directory }}/<エイリアス名>_before.crt を確認し、
               rhel_pre_check の実行結果を確認してください。
             quiet: true
-          loop: "{{ __rhel_post_check_ca_cert_stats['results'] }}"
-          loop_control:
-            label: "{{ item['item'] }}"
  
         - name: "Check if pre-patch cacerts detail evidence file exists"
           ansible.builtin.stat:
@@ -132,54 +155,25 @@
               [ERROR] cacerts の証明書一覧から、エイリアス名を取得できないエントリがあります。
               keytool -list の出力と {{ rhel_post_check_patch_evidence_directory }}/cacerts.current.detail の内容を確認し、
               エイリアス名の表記（コンマ・日付の形式など）が想定と異なる場合は、
-              {{ rhel_post_check_patch_evidence_directory }}/<エイリアス名>_before.crt を手動でインポートしてください。
+              {{ rhel_post_check_ca_certificates_export_directory }}/<エイリアス名>_before.crt を手動でインポートしてください。
             quiet: true
  
-        - name: "Display message when target ca-certificates alias is missing in keystore"
+        - name: "Display message when target ca-certificates aliases are missing in keystore"
           ansible.builtin.debug:
-            msg: "keytoolに存在しないため、{{ item }}:ca_certificatesの再インポート処理を実施します"
-          loop: "{{ __rhel_post_check_ca_target_aliases }}"
-          loop_control:
-            label: "{{ item }}"
-          when: item | lower not in __rhel_post_check_ca_current_alias_fp_map
+            msg: "keytoolに存在しないため、{{ __rhel_post_check_ca_missing_aliases | join(', ') }}:ca_certificatesの再インポート処理を実施します"
+          when: __rhel_post_check_ca_missing_aliases | length > 0
  
-        - name: "Display message when target ca-certificates fingerprint differs from pre-patch state"
+        - name: "Display message when target ca-certificates fingerprints differ from pre-patch state"
           ansible.builtin.debug:
-            msg: "パッチ適用前のフィンガープリントと一致しないため、{{ item }}:ca_certificatesの再インポート処理を実施します"
-          loop: "{{ __rhel_post_check_ca_target_aliases }}"
-          loop_control:
-            label: "{{ item }}"
-          when:
-            - item | lower in __rhel_post_check_ca_current_alias_fp_map
-            - >-
-              (__rhel_post_check_ca_before_alias_fp_map[item | lower] | default(''))
-              != (__rhel_post_check_ca_current_alias_fp_map[item | lower] | default(''))
- 
-        - name: "Display message when target ca-certificates already matches pre-patch state"
-          ansible.builtin.debug:
-            msg: "[OK] {{ item }}:ca_certificatesはパッチ適用前の状態と一致しているため再インポートをスキップします"
-          loop: "{{ __rhel_post_check_ca_target_aliases }}"
-          loop_control:
-            label: "{{ item }}"
-          when:
-            - item | lower in __rhel_post_check_ca_current_alias_fp_map
-            - >-
-              (__rhel_post_check_ca_before_alias_fp_map[item | lower] | default(''))
-              == (__rhel_post_check_ca_current_alias_fp_map[item | lower] | default(''))
+            msg: "パッチ適用前のフィンガープリントと一致しないため、{{ __rhel_post_check_ca_mismatched_aliases | join(', ') }}:ca_certificatesの再インポート処理を実施します"
+          when: __rhel_post_check_ca_mismatched_aliases | length > 0
  
         - name: "Reimport and verify only ca-certificates aliases that require restoration"
           vars:
-            __rhel_post_check_ca_unchanged_aliases: >-
-              {%- set matched = [] -%}
-              {%- for alias in __rhel_post_check_ca_target_aliases -%}
-                {%- if (alias | lower in __rhel_post_check_ca_current_alias_fp_map)
-                    and ((__rhel_post_check_ca_before_alias_fp_map[alias | lower] | default('')) == (__rhel_post_check_ca_current_alias_fp_map[alias | lower] | default(''))) -%}
-                {%- set _ = matched.append(alias) -%}
-                {%- endif -%}
-              {%- endfor -%}
-              {{ matched }}
             __rhel_post_check_ca_reimport_aliases: >-
-              {{ __rhel_post_check_ca_target_aliases | difference(__rhel_post_check_ca_unchanged_aliases) }}
+              {{ __rhel_post_check_ca_target_aliases
+                | select('in', __rhel_post_check_ca_missing_aliases + __rhel_post_check_ca_mismatched_aliases)
+                | list }}
           when: __rhel_post_check_ca_reimport_aliases | length > 0
           block:
  
@@ -212,7 +206,7 @@
                   - -trustcacerts
                   - -noprompt
                   - -file
-                  - "{{ rhel_post_check_patch_evidence_directory }}/{{ item }}_before.crt"
+                  - "{{ rhel_post_check_ca_certificates_export_directory }}/{{ item }}_before.crt"
                   - -alias
                   - "{{ item }}"
                   - -keystore
@@ -249,7 +243,7 @@
                     | list | length > 0
                 fail_msg: >-
                   [ERROR] リストア後の cacerts にエイリアス {{ item }} が見つかりません。
-                  keytool -list で cacerts の内容を確認し、{{ rhel_post_check_patch_evidence_directory }}/{{ item }}_before.crt を手動でインポートしてください。
+                  keytool -list で cacerts の内容を確認し、{{ rhel_post_check_ca_certificates_export_directory }}/{{ item }}_before.crt を手動でインポートしてください。
                 success_msg: "[OK] ca-certificates（{{ item }}）が cacerts に存在することを確認しました。"
               loop: "{{ __rhel_post_check_ca_reimport_aliases }}"
               loop_control:
@@ -271,7 +265,7 @@
                 fail_msg: >-
                   [ERROR] エイリアス {{ item }} の SHA256 フィンガープリントがパッチ適用前と一致していないため、サーバのca-certificatesの状態確認をお願いします。
                   keytool -list で cacerts の内容を確認し、{{ rhel_post_check_patch_evidence_directory }}/cacerts.current.detail の事前の値と比較してください。
-                  必要に応じて {{ rhel_post_check_patch_evidence_directory }}/{{ item }}_before.crt を手動で再インポートしてください。
+                  必要に応じて {{ rhel_post_check_ca_certificates_export_directory }}/{{ item }}_before.crt を手動で再インポートしてください。
                 success_msg: "[OK] エイリアス {{ item }} の SHA256 フィンガープリントがパッチ適用前と一致しています。"
               loop: "{{ __rhel_post_check_ca_reimport_aliases }}"
               loop_control:

@@ -2,8 +2,9 @@
 # ============================================================================
 # 作業ディレクトリの設定
 # ============================================================================
+# システムごとに変更する場合は個別プロジェクトの group_vars/all.yml で共通変数 rhel_patch_base_directory を指定する
+ 
 # パッチ作業のベースディレクトリ
-# システムごとに変更する場合は個別プロジェクトの group_vars/all.yml で共通変数 rhel_patch_rpm_directory を指定する
 rhel_pre_check_base_directory: "{{ rhel_patch_base_directory | default('/home/ansible') }}"
  
 # パッチ作業証跡ディレクトリ
@@ -27,9 +28,6 @@ __rhel_pre_check_jst_now: >-
 # 日本時間の日付（YYYYMMDD）。SAM 監視ログのファイル名に使用
 __rhel_pre_check_jst_date: "{{ __rhel_pre_check_jst_now[:10] | replace('-', '') }}"
  
-# 日本時間の日時（YYYYMMDDTHHMMSS）。作業ディレクトリのバックアップ名に使用
-__rhel_pre_check_jst_timestamp: "{{ __rhel_pre_check_jst_now | replace('-', '') | replace(':', '') | replace(' ', 'T') }}"
- 
 # ============================================================================
 # メモリ使用率の取得の設定
 # ============================================================================
@@ -51,6 +49,9 @@ rhel_pre_check_httpd_in_use: "{{ httpd_in_use | default(false) }}"
 # ============================================================================
 # ca-certificates（e-ninsho CA）退避の設定
 # ============================================================================
+# 退避した証明書（<エイリアス名>_before.crt）の出力先ディレクトリ（エビデンスディレクトリ配下の ca_certificates_export）
+# rhel_post_check の rhel_post_check_ca_certificates_export_directory と同じパスにすること
+rhel_pre_check_ca_certificates_export_directory: "{{ rhel_pre_check_patch_evidence_directory }}/ca_certificates_export"
 # Java の cacerts のパスワード
 # rhel_pre_check_java_keystore_passwordをAAPの認証情報で設定
  

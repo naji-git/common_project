@@ -1,9 +1,10 @@
 ---
 # ============================================================================
-# 作業ディレクトリ・作業日の設定
+# 作業ディレクトリの設定
 # ============================================================================
+# システムごとに変更する場合は個別プロジェクトの group_vars/all.yml で共通変数 rhel_patch_base_directory を指定する
+ 
 # パッチ作業のベースディレクトリ
-# システムごとに変更する場合は個別プロジェクトの group_vars/all.yml で共通変数 rhel_patch_rpm_directory を指定する
 rhel_post_check_base_directory: "{{ rhel_patch_base_directory | default('/home/ansible') }}"
  
 # パッチ作業証跡ディレクトリ
@@ -50,6 +51,9 @@ rhel_post_check_memory_usage_supported_major_versions:
 # ============================================================================
 # ca-certificates（e-ninsho CA）復旧の設定
 # ============================================================================
+# 事前に退避した証明書（<エイリアス名>_before.crt）の格納ディレクトリ（エビデンスディレクトリ配下の ca_certificates_export）
+# rhel_pre_check の rhel_pre_check_ca_certificates_export_directory と同じパスにすること
+rhel_post_check_ca_certificates_export_directory: "{{ rhel_post_check_patch_evidence_directory }}/ca_certificates_export"
 # Java の cacerts のパスワード
 # rhel_post_check_java_keystore_passwordをAAPの認証情報で設定
  

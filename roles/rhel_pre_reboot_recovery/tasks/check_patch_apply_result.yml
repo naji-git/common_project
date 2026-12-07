@@ -58,7 +58,7 @@
       ansible.builtin.debug:
         msg:
           - "=== SAM Filtered Log (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_pre_reboot_recovery_today_compact }}.log) ==="
-          - "{{ __rhel_pre_reboot_recovery_sam_log_content['stdout_lines'] if (__rhel_pre_reboot_recovery_sam_log_content['stdout'] | trim | length > 0) else ['(ログファイルは空です)'] }}"
+          - "{{ __rhel_pre_reboot_recovery_sam_log_content['stdout_lines'] }}"
  
 - name: "Display message if SAM filtered log file does not exist"
   ansible.builtin.debug:

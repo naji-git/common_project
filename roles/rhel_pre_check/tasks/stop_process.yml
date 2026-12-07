@@ -21,15 +21,10 @@
       when: __rhel_pre_check_sam_log_stat['stat']['exists'] | bool
  
     - name: "Display SAM filtered log content"
-      vars:
-        __rhel_pre_check_sam_log_text: "{{ __rhel_pre_check_sam_log_content['content'] | b64decode }}"
       ansible.builtin.debug:
         msg:
           - "=== SAM Filtered Log ({{ __rhel_pre_check_sam_log_path }}) ==="
-          - >-
-            {{ __rhel_pre_check_sam_log_text.splitlines()
-                if (__rhel_pre_check_sam_log_text | trim | length > 0)
-                else ['(当日分のSAM監視ログファイルが空です )'] }}
+          - "{{ (__rhel_pre_check_sam_log_content['content'] | b64decode).splitlines() }}"
       when: __rhel_pre_check_sam_log_stat['stat']['exists'] | bool
  
     - name: "Create SAM filtered log file when it does not exist"

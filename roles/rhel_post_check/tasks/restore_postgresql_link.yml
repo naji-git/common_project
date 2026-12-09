@@ -90,7 +90,7 @@
  
         - name: "Set link restore backup directory path"
           ansible.builtin.set_fact:
-            __rhel_post_check_link_backup_dir: "{{ rhel_post_check_patch_evidence_directory }}/{{ __rhel_post_check_jst_date }}_linkrestore"
+            __rhel_post_check_link_backup_dir: "{{ rhel_post_check_patch_evidence_directory }}/linkrestore"
  
         - name: "Create backup directory for modified PostgreSQL binaries"
           ansible.builtin.file:

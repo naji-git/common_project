@@ -28,7 +28,7 @@ __rhel_post_check_jst_now: >-
   {{ ((ansible_facts['date_time']['iso8601'] | to_datetime('%Y-%m-%dT%H:%M:%SZ'))
     + ('1970-01-01 09:00:00' | to_datetime - '1970-01-01 00:00:00' | to_datetime)).strftime('%Y-%m-%d %H:%M:%S') }}
  
-# 日本時間の日付（YYYYMMDD）。SAM 監視ログのファイル名、<日付>_linkrestore に使用
+# 日本時間の日付（YYYYMMDD）。SAM 監視ログのファイル名に使用
 __rhel_post_check_jst_date: "{{ __rhel_post_check_jst_now[:10] | replace('-', '') }}"
  
 # 日本時間の当日 0:00 の UNIX 時刻（UTC のエポック秒）。DISABLE ファイルの当日判定に使用

@@ -31,11 +31,86 @@
     success_msg: "[OK] パッチ適用ログに Complete! の記載があることを確認しました。"
  
 # ==================================================
-# 2. SAM監視ログ確認
+# 2. 作業開始日の取得
+#   rhel_pre_check が rhel_pre_check_start に記録した作業開始日（YYYYMMDD）を読み込む
 # ==================================================
 - name: "Set today date formatted variable"
   ansible.builtin.set_fact:
     __rhel_pre_reboot_recovery_today_compact: "{{ __rhel_pre_reboot_recovery_jst_date }}"
+ 
+- name: "Check if work start date file exists"
+  ansible.builtin.stat:
+    path: "{{ rhel_pre_reboot_recovery_patch_evidence_directory }}/rhel_pre_check_start"
+  register: __rhel_pre_reboot_recovery_start_file_stat
+ 
+- name: "Read work start date file"
+  ansible.builtin.slurp:
+    src: "{{ rhel_pre_reboot_recovery_patch_evidence_directory }}/rhel_pre_check_start"
+  register: __rhel_pre_reboot_recovery_start_file_content
+  when: __rhel_pre_reboot_recovery_start_file_stat['stat']['exists'] | bool
+ 
+- name: "Set work start date read from start file"
+  ansible.builtin.set_fact:
+    __rhel_pre_reboot_recovery_work_start_raw: >-
+      {{ (__rhel_pre_reboot_recovery_start_file_content['content'] | b64decode | trim)
+        if (__rhel_pre_reboot_recovery_start_file_stat['stat']['exists'] | bool) else '' }}
+ 
+- name: "Set work start date variable"
+  ansible.builtin.set_fact:
+    __rhel_pre_reboot_recovery_work_start_date: >-
+      {{ __rhel_pre_reboot_recovery_work_start_raw
+        if (__rhel_pre_reboot_recovery_work_start_raw is match('^[0-9]{8}$')
+          and __rhel_pre_reboot_recovery_work_start_raw <= __rhel_pre_reboot_recovery_today_compact)
+        else __rhel_pre_reboot_recovery_today_compact }}
+ 
+- name: "Display message when work start date could not be determined"
+  ansible.builtin.debug:
+    msg: >-
+      [WARNING] {{ rhel_pre_reboot_recovery_patch_evidence_directory }}/rhel_pre_check_start が存在しないか、
+      内容が日付（YYYYMMDD）として正しくないため、作業開始日をロール実行日（{{ __rhel_pre_reboot_recovery_today_compact }}）として扱います。
+      日付をまたいだ作業の場合は、SAM 監視ログを手動で確認してください。
+  when: __rhel_pre_reboot_recovery_work_start_date != __rhel_pre_reboot_recovery_work_start_raw
+ 
+# ==================================================
+# 3. SAM監視ログ確認
+#   作業開始日とロール実行日の2つのログを表示する（同じ日の場合は1つ）
+#   作業開始日のログは、ロール実行日より前の場合のみ backup 配下の圧縮ファイルを表示する
+# ==================================================
+- name: "Display SAM monitoring backup log of work start date"
+  when: __rhel_pre_reboot_recovery_work_start_date != __rhel_pre_reboot_recovery_today_compact
+  vars:
+    __rhel_pre_reboot_recovery_sam_backup_log_path: >-
+      /usr/local/sam/kanshi/log/backup/msg_filtered_{{ __rhel_pre_reboot_recovery_work_start_date }}.log.gz
+  block:
+ 
+    - name: "Check if SAM filtered backup log file of work start date exists"
+      ansible.builtin.stat:
+        path: "{{ __rhel_pre_reboot_recovery_sam_backup_log_path }}"
+      become: true
+      register: __rhel_pre_reboot_recovery_sam_backup_log_stat
+ 
+    # 圧縮されたログの内容を標準出力に取得・表示するため command を使用
+    - name: "Read SAM filtered backup log file of work start date"
+      ansible.builtin.command:
+        argv:
+          - zcat
+          - "{{ __rhel_pre_reboot_recovery_sam_backup_log_path }}"
+      become: true
+      register: __rhel_pre_reboot_recovery_sam_backup_log_content
+      changed_when: false
+      when: __rhel_pre_reboot_recovery_sam_backup_log_stat['stat']['exists'] | bool
+ 
+    - name: "Display SAM backup log content of work start date"
+      ansible.builtin.debug:
+        msg:
+          - "=== SAM Filtered Log ({{ __rhel_pre_reboot_recovery_sam_backup_log_path }}) ==="
+          - "{{ __rhel_pre_reboot_recovery_sam_backup_log_content['stdout_lines'] }}"
+      when: __rhel_pre_reboot_recovery_sam_backup_log_stat['stat']['exists'] | bool
+ 
+    - name: "Display message if SAM filtered backup log file of work start date does not exist"
+      ansible.builtin.debug:
+        msg: "[WARNING] SAM監視ログファイルが存在しません ({{ __rhel_pre_reboot_recovery_sam_backup_log_path }})。ファイルの存在有無を確認してください。"
+      when: not (__rhel_pre_reboot_recovery_sam_backup_log_stat['stat']['exists'] | bool)
  
 - name: "Check if today SAM filtered log file exists"
   ansible.builtin.stat:
@@ -57,11 +132,27 @@
     - name: "Display SAM log content"
       ansible.builtin.debug:
         msg:
-          - "=== SAM Filtered Log (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_pre_reboot_recovery_today_compact }}.log) ==="
+          - >-
+            === SAM Filtered Log
+            (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_pre_reboot_recovery_today_compact }}.log) ===
           - "{{ __rhel_pre_reboot_recovery_sam_log_content['stdout_lines'] }}"
  
-- name: "Display message if SAM filtered log file does not exist"
+- name: "Create today SAM filtered log file when it does not exist"
+  ansible.builtin.file:
+    path: "/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_pre_reboot_recovery_today_compact }}.log"
+    state: touch
+    owner: "root"
+    group: "root"
+    mode: "0644"
+    access_time: preserve
+    modification_time: preserve
+  become: true
+  when: not (__rhel_pre_reboot_recovery_sam_log_stat['stat']['exists'] | bool)
+ 
+- name: "Display message when today SAM filtered log file was created"
   ansible.builtin.debug:
-    msg: "[WARNING] SAM監視ログファイルが存在しません (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_pre_reboot_recovery_today_compact }}.log)。ファイルの存在有無を確認してください。"
+    msg: >-
+      [NOTICE] ロール実行日のSAM監視ログファイルが存在しなかったため作成しました
+      (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_pre_reboot_recovery_today_compact }}.log / 権限 0644 root:root)。
   when: not (__rhel_pre_reboot_recovery_sam_log_stat['stat']['exists'] | bool)
 

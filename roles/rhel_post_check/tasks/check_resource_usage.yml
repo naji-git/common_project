@@ -5,6 +5,21 @@
     state: directory
     mode: "0755"
  
+# 開始時刻をサーバーのローカル時刻で取得するため command を使用（ansible_facts の値は play 開始時点で固定されるため使用しない）
+- name: "Get post-check start datetime in server local time"
+  ansible.builtin.command:
+    argv:
+      - date
+      - "+%Y-%m-%d %H:%M:%S"
+  register: __rhel_post_check_start_datetime
+  changed_when: false
+ 
+- name: "Save post-check start datetime to start file"
+  ansible.builtin.copy:
+    content: "{{ __rhel_post_check_start_datetime['stdout'] }}\n"
+    dest: "{{ rhel_post_check_patch_evidence_directory }}/rhel_post_check_start"
+    mode: "0644"
+ 
 - name: "Assert the target OS is a supported RHEL major version for memory usage check"
   ansible.builtin.assert:
     that:
@@ -30,11 +45,71 @@
       paths:
         - "{{ role_path }}/vars"
  
-# 過去ログを含めた sar 全体出力をエビデンス化するため command を使用
-- name: "Get sar CPU usage logs after patch"
-  ansible.builtin.command: "sar -u"
+ 
+# 開始の3分前から開始までの sar -u の結果（1分間隔の約3件）の平均を算出するため shell を使用
+# 開始の3分前が前日になる場合（0時をまたぐ場合）は、前日と当日の2つのデータファイルから取得する
+# 出力は、sar -u と同じ列構成の見出し行・サンプル行・平均行（Average）。事前の確認結果との比較は、最終行の %idle から使用率を求める
+- name: "Get CPU usage logs for 3 minutes before post-check start"
+  ansible.builtin.shell: |
+    END_DT="{{ __rhel_post_check_start_datetime['stdout'] }}"
+    START_DT="$(date -d "${END_DT} 3 minutes ago" '+%Y-%m-%d %H:%M:%S')"
+    END_D="${END_DT% *}"
+    END_T="${END_DT#* }"
+    START_D="${START_DT% *}"
+    START_T="${START_DT#* }"
+    data_file() { date -d "$1" '+{{ __rhel_post_check_sar_data_file_format }}'; }
+    {
+      if [ "${START_D}" = "${END_D}" ]; then
+        LANG=C sar -u -f "$(data_file "${END_D}")" -s "${START_T}" -e "${END_T}"
+      else
+        LANG=C sar -u -f "$(data_file "${START_D}")" -s "${START_T}" -e 23:59:59
+        LANG=C sar -u -f "$(data_file "${END_D}")" -s 00:00:00 -e "${END_T}"
+      fi
+    } | awk '
+      /%idle/ && !hdr { print; hdr = 1; next }
+      $1 ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ && $2 == "all" {
+        print
+        n++
+        nf = NF
+        for (i = 3; i <= NF; i++) sum[i] += $i
+        next
+      }
+      END {
+        if (n > 0) {
+          printf "Average:        all"
+          for (i = 3; i <= nf; i++) printf " %9.2f", sum[i] / n
+          printf "\n"
+        }
+      }'
+  args:
+    executable: /bin/bash
   register: __rhel_post_check_cpu_usage
   changed_when: false
+ 
+- name: "Display CPU usage sample count for 3 minutes before post-check start"
+  vars:
+    __rhel_post_check_cpu_sample_count: >-
+      {{ __rhel_post_check_cpu_usage['stdout_lines']
+        | select('match', '^[0-9]{2}:[0-9]{2}:[0-9]{2}\s+all\s') | list | length }}
+    __rhel_post_check_cpu_window_start: >-
+      {{ ((__rhel_post_check_start_datetime['stdout'] | to_datetime('%Y-%m-%d %H:%M:%S'))
+        - ('1970-01-01 00:03:00' | to_datetime - '1970-01-01 00:00:00' | to_datetime)).strftime('%Y-%m-%d %H:%M:%S') }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ '[OK]' if (__rhel_post_check_cpu_sample_count | int >= 3) else '[WARNING]' }}
+      CPU使用率の取得件数: {{ __rhel_post_check_cpu_sample_count }} 件
+      （対象期間: {{ __rhel_post_check_cpu_window_start }} ～ {{ __rhel_post_check_start_datetime['stdout'] }}、サーバーのローカル時刻）。
+      {{ '' if (__rhel_post_check_cpu_sample_count | int >= 3)
+        else '3件に満たないため、CPU使用率の平均が正しくない、または取得できない可能性があります。sar のデータファイルを確認し、必要に応じてジョブを再実行してください。' }}
+ 
+- name: "Display warning when the system was rebooted within 3 minutes before post-check start"
+  ansible.builtin.debug:
+    msg: >-
+      [WARNING] OS の起動から3分未満のため、CPU使用率の対象期間に起動前後の時間が含まれる可能性があります
+      （起動からの経過時間: {{ ansible_facts['uptime_seconds'] | int }} 秒）。
+  when:
+    - ansible_facts['uptime_seconds'] is defined
+    - ansible_facts['uptime_seconds'] | int < 180
  
 - name: "Save CPU usage logs to evidence file"
   ansible.builtin.copy:

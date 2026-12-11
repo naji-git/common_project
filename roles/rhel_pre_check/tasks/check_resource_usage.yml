@@ -14,6 +14,12 @@
     mode: "0755"
   when: not (__rhel_pre_check_existing_evidence_dir['stat']['exists'] | bool)
  
+- name: "Record work start date to start file"
+  ansible.builtin.copy:
+    content: "{{ __rhel_pre_check_jst_date }}\n"
+    dest: "{{ rhel_pre_check_patch_evidence_directory }}/rhel_pre_check_start"
+    mode: "0644"
+ 
 # ==================================================
 # 事前リソース使用状況の確認
 # ==================================================

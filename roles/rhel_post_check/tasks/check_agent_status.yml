@@ -1,10 +1,85 @@
 ---
 # ==================================================
-# 1. SAM監視ログ確認
+# 0. 作業開始日の取得
+#   rhel_pre_check が rhel_pre_check_start に記録した作業開始日（YYYYMMDD）を読み込む
 # ==================================================
 - name: "Set today date formatted variable"
   ansible.builtin.set_fact:
     __rhel_post_check_today_compact: "{{ __rhel_post_check_jst_date }}"
+ 
+- name: "Check if work start date file exists"
+  ansible.builtin.stat:
+    path: "{{ rhel_post_check_patch_evidence_directory }}/rhel_pre_check_start"
+  register: __rhel_post_check_start_file_stat
+ 
+- name: "Read work start date file"
+  ansible.builtin.slurp:
+    src: "{{ rhel_post_check_patch_evidence_directory }}/rhel_pre_check_start"
+  register: __rhel_post_check_start_file_content
+  when: __rhel_post_check_start_file_stat['stat']['exists'] | bool
+ 
+- name: "Set work start date read from start file"
+  ansible.builtin.set_fact:
+    __rhel_post_check_work_start_raw: >-
+      {{ (__rhel_post_check_start_file_content['content'] | b64decode | trim)
+        if (__rhel_post_check_start_file_stat['stat']['exists'] | bool) else '' }}
+ 
+- name: "Set work start date variable"
+  ansible.builtin.set_fact:
+    __rhel_post_check_work_start_date: >-
+      {{ __rhel_post_check_work_start_raw
+        if (__rhel_post_check_work_start_raw is match('^[0-9]{8}$')
+          and __rhel_post_check_work_start_raw <= __rhel_post_check_today_compact)
+        else __rhel_post_check_today_compact }}
+ 
+- name: "Display message when work start date could not be determined"
+  ansible.builtin.debug:
+    msg: >-
+      [WARNING] {{ rhel_post_check_patch_evidence_directory }}/rhel_pre_check_start が存在しないか、
+      内容が日付（YYYYMMDD）として正しくないため、作業開始日をロール実行日（{{ __rhel_post_check_today_compact }}）として扱います。
+      日付をまたいだ作業の場合は、SAM 監視ログと監視抑止ファイルを手動で確認してください。
+  when: __rhel_post_check_work_start_date != __rhel_post_check_work_start_raw
+ 
+# ==================================================
+# 1. SAM監視ログ確認
+#   作業開始日とロール実行日の2つのログを表示する（同じ日の場合は1つ）
+#   作業開始日のログは、ロール実行日より前の場合のみ backup 配下の圧縮ファイルを表示する
+# ==================================================
+- name: "Display SAM monitoring backup log of work start date"
+  when: __rhel_post_check_work_start_date != __rhel_post_check_today_compact
+  vars:
+    __rhel_post_check_sam_backup_log_path: >-
+      /usr/local/sam/kanshi/log/backup/msg_filtered_{{ __rhel_post_check_work_start_date }}.log.gz
+  block:
+ 
+    - name: "Check if SAM filtered backup log file of work start date exists"
+      ansible.builtin.stat:
+        path: "{{ __rhel_post_check_sam_backup_log_path }}"
+      become: true
+      register: __rhel_post_check_sam_backup_log_stat
+ 
+    # 圧縮されたログの内容を標準出力に取得・表示するため command を使用
+    - name: "Read SAM filtered backup log file of work start date"
+      ansible.builtin.command:
+        argv:
+          - zcat
+          - "{{ __rhel_post_check_sam_backup_log_path }}"
+      become: true
+      register: __rhel_post_check_sam_backup_log_content
+      changed_when: false
+      when: __rhel_post_check_sam_backup_log_stat['stat']['exists'] | bool
+ 
+    - name: "Display SAM backup log content of work start date"
+      ansible.builtin.debug:
+        msg:
+          - "=== SAM Filtered Log ({{ __rhel_post_check_sam_backup_log_path }}) ==="
+          - "{{ __rhel_post_check_sam_backup_log_content['stdout_lines'] }}"
+      when: __rhel_post_check_sam_backup_log_stat['stat']['exists'] | bool
+ 
+    - name: "Display message if SAM filtered backup log file of work start date does not exist"
+      ansible.builtin.debug:
+        msg: "[WARNING] SAM監視ログファイルが存在しません ({{ __rhel_post_check_sam_backup_log_path }})。ファイルの存在有無を確認してください。"
+      when: not (__rhel_post_check_sam_backup_log_stat['stat']['exists'] | bool)
  
 - name: "Check if today SAM filtered log file exists"
   ansible.builtin.stat:
@@ -29,9 +104,23 @@
           - "=== SAM Filtered Log (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_post_check_today_compact }}.log) ==="
           - "{{ __rhel_post_check_sam_log_content['stdout_lines'] }}"
  
-- name: "Display message if SAM filtered log file does not exist"
+- name: "Create today SAM filtered log file when it does not exist"
+  ansible.builtin.file:
+    path: "/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_post_check_today_compact }}.log"
+    state: touch
+    owner: "root"
+    group: "root"
+    mode: "0644"
+    access_time: preserve
+    modification_time: preserve
+  become: true
+  when: not (__rhel_post_check_sam_log_stat['stat']['exists'] | bool)
+ 
+- name: "Display message when today SAM filtered log file was created"
   ansible.builtin.debug:
-    msg: "[WARNING] SAM監視ログファイルが存在しません (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_post_check_today_compact }}.log)。ファイルの存在有無を確認してください。"
+    msg: >-
+      [NOTICE] ロール実行日のSAM監視ログファイルが存在しなかったため作成しました
+      (/usr/local/sam/kanshi/log/filtered/msg_filtered_{{ __rhel_post_check_today_compact }}.log / 権限 0644 root:root)。
   when: not (__rhel_post_check_sam_log_stat['stat']['exists'] | bool)
  
 # ==================================================
@@ -154,26 +243,37 @@
   ansible.builtin.debug:
     msg: "{{ __rhel_post_check_sam_tmp_initial['stdout_lines'] | default(['Directory not accessible']) }}"
  
-- name: "Find and remove today modified DISABLE files in SAM temporary directory"
+- name: "Display period of DISABLE files to be removed"
+  ansible.builtin.debug:
+    msg: >-
+      [INFO] 削除対象の監視抑止ファイル (DISABLE*) は、作業開始日（{{ __rhel_post_check_work_start_date }}）の 0:00 から
+      ロール実行日（{{ __rhel_post_check_today_compact }}）の 24:00 まで（日本時間）に更新されたファイルです。
+ 
+- name: "Find and remove DISABLE files modified during the work period in SAM temporary directory"
+  vars:
+    __rhel_post_check_disable_start_epoch: >-
+      {{ (__rhel_post_check_jst_today_start_epoch | int)
+        - (((__rhel_post_check_today_compact | to_datetime('%Y%m%d'))
+          - (__rhel_post_check_work_start_date | to_datetime('%Y%m%d'))).days * 86400) }}
   block:
  
     # 監視抑止ファイルの探索（タイムスタンプ比較のため find モジュールを使用）
-    - name: "Find today modified DISABLE files in SAM temporary directory"
+    - name: "Find DISABLE files in SAM temporary directory"
       ansible.builtin.find:
         paths: "/usr/local/sam/kanshi/tmp"
         patterns: "DISABLE*"
       become: true
       register: __rhel_post_check_disable_files
  
-    # 作業日当日に更新・作成された DISABLE ファイルを削除（冪等性を担保）
-    - name: "Remove today modified DISABLE files"
+    # 作業開始日の 0:00 からロール実行日の終わりまでに更新・作成された DISABLE ファイルを削除（冪等性を担保）
+    - name: "Remove DISABLE files modified during the work period"
       ansible.builtin.file:
         path: "{{ item['path'] }}"
         state: absent
       become: true
       loop: "{{ __rhel_post_check_disable_files['files'] | default([]) }}"
       when:
-        - (item['mtime'] | int) >= (__rhel_post_check_jst_today_start_epoch | int)
+        - (item['mtime'] | int) >= (__rhel_post_check_disable_start_epoch | int)
         - (item['mtime'] | int) < (__rhel_post_check_jst_today_start_epoch | int) + 86400
       register: __rhel_post_check_removed_disable_files
  
@@ -212,7 +312,9 @@
       - "=================================================="
       - "       AGENT STATUS CHECK SUMMARY      "
       - "=================================================="
-      - "SAM Log Check   : msg_filtered_{{ __rhel_post_check_today_compact }}.logの内容を確認"
+      - >-
+        SAM Log Check   : {{ ('msg_filtered_' ~ __rhel_post_check_work_start_date ~ '.log.gz / ')
+        if (__rhel_post_check_work_start_date != __rhel_post_check_today_compact) else '' }}msg_filtered_{{ __rhel_post_check_today_compact }}.logの内容を確認
       - >-
         JP1 Services    : {{
         'SKIPPED (jp1_running_services_pre_check.json なし)' if not (__rhel_post_check_jp1_state_file['stat']['exists'] | bool)

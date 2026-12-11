@@ -6,3 +6,5 @@
 __rhel_post_check_memory_usage_command: >-
   LANG=C sar -r -f /var/log/sa/sa$(date '+%Y%m%d')
   | awk '$1 ~ /^[0-9]{2}:[0-9]{2}:[0-9]{2}$/ && ($2 + $4) > 0 { printf "%s %4.2f\n", substr($1, 1, 5), (($2 + $4 - $3) * 100) / ($2 + $4) }'
+# sar のデータファイルのパス（date コマンドの書式。CPU 使用率の取得で、日付からデータファイルを決めるために使用する）
+__rhel_post_check_sar_data_file_format: "/var/log/sa/sa%Y%m%d"

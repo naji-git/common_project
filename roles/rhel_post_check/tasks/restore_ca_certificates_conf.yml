@@ -92,7 +92,6 @@
               Java の導入状態を確認し、ca-certificates（{{ __rhel_post_check_ca_target_aliases | join(', ') }}）を手動で再インポートしてください。
             quiet: true
  
-        # エイリアスが多いとループの出力が長くなるため no_log で抑止し、次の assert で欠損ファイルを一括報告する
         - name: "Check if pre-patch ca-certificates export files exist"
           ansible.builtin.stat:
             path: "{{ rhel_post_check_ca_certificates_export_directory }}/{{ item }}_before.crt"

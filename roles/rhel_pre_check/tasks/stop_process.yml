@@ -49,10 +49,229 @@
 # ==================================================
 # 1. JP1サービスの停止
 # ==================================================
+- name: Assert JP1 control method is systemd or command
+  ansible.builtin.assert:
+    that:
+      - rhel_pre_check_jp1_control_method in ['systemd', 'command']
+    fail_msg: >-
+      [ERROR] jp1_control_method に systemd / command 以外の値が指定されています
+      （指定値: "{{ rhel_pre_check_jp1_control_method }}"）。
+      inventory の group_vars の jp1_control_method を systemd または command で指定してください。
+    success_msg: "jp1_control_method: {{ rhel_pre_check_jp1_control_method }}"
+ 
+- name: Create directory for JP1 status evidence files
+  ansible.builtin.file:
+    path: "{{ rhel_pre_check_patch_evidence_directory }}"
+    state: directory
+    mode: "0755"
+  become: true
+  when: rhel_pre_check_jp1_control_method == 'command'
+ 
+- name: "Stop JP1/AJS3 with stop command"
+  when: rhel_pre_check_jp1_control_method == 'command'
+  vars:
+    __rhel_pre_check_jp1_target: "{{ rhel_pre_check_jp1_command_ajs }}"
+    __rhel_pre_check_jp1_output_before: >-
+      {{ (__rhel_pre_check_jp1_status_before['stdout_lines'] | default([]))
+        + (__rhel_pre_check_jp1_status_before['stderr_lines'] | default([])) }}
+    __rhel_pre_check_jp1_stopped_before: >-
+      {{ rhel_pre_check_jp1_command_stopped_message in (__rhel_pre_check_jp1_output_before | join(' ')) }}
+  block:
+    - name: "Check if {{ __rhel_pre_check_jp1_target['label'] }} status command exists"
+      ansible.builtin.stat:
+        path: "{{ __rhel_pre_check_jp1_target['status_command'] }}"
+      register: __rhel_pre_check_jp1_status_command_stat
+ 
+    - name: "Display skip message when {{ __rhel_pre_check_jp1_target['label'] }} is not installed"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] {{ __rhel_pre_check_jp1_target['status_command'] }} が存在しないため、
+          {{ __rhel_pre_check_jp1_target['label'] }} の停止処理をスキップします。
+      when: not (__rhel_pre_check_jp1_status_command_stat['stat']['exists'] | bool)
+ 
+    - name: "Stop {{ __rhel_pre_check_jp1_target['label'] }} when it is not stopped"
+      when: __rhel_pre_check_jp1_status_command_stat['stat']['exists'] | bool
+      block:
+        # JP1 の製品コマンドの実行のため command を使用。停止中・一部起動中などで 0 以外を返すため、終了コードでは失敗にしない
+        - name: "Get {{ __rhel_pre_check_jp1_target['label'] }} status before stop"
+          ansible.builtin.command:
+            argv:
+              - "{{ __rhel_pre_check_jp1_target['status_command'] }}"
+          become: true
+          register: __rhel_pre_check_jp1_status_before
+          changed_when: false
+          failed_when: false
+ 
+        - name: "Save {{ __rhel_pre_check_jp1_target['label'] }} status before stop"
+          ansible.builtin.copy:
+            content: >-
+              {{ {
+                'command': __rhel_pre_check_jp1_target['status_command'],
+                'rc': __rhel_pre_check_jp1_status_before['rc'] | default(-1),
+                'output_lines': __rhel_pre_check_jp1_output_before
+              } | to_nice_json }}
+            dest: "{{ rhel_pre_check_patch_evidence_directory }}/{{ __rhel_pre_check_jp1_target['evidence_file'] }}"
+            mode: "0644"
+          become: true
+ 
+        - name: "Display skip message when {{ __rhel_pre_check_jp1_target['label'] }} is already stopped"
+          ansible.builtin.debug:
+            msg: >-
+              [INFO] {{ __rhel_pre_check_jp1_target['label'] }} は既に停止しているため、停止処理をスキップします。
+          when: __rhel_pre_check_jp1_stopped_before | bool
+ 
+        - name: "Stop and verify {{ __rhel_pre_check_jp1_target['label'] }}"
+          when: not (__rhel_pre_check_jp1_stopped_before | bool)
+          block:
+            # JP1 の製品コマンドの実行のため command を使用。コマンド自体は異常終了させず、停止の成否は後続の確認で判定する
+            - name: "Run {{ __rhel_pre_check_jp1_target['label'] }} stop command"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_pre_check_jp1_target['stop_command'] }}"
+              become: true
+              register: __rhel_pre_check_jp1_stop_result
+              changed_when: true
+              failed_when: false
+ 
+            - name: "Wait after {{ __rhel_pre_check_jp1_target['label'] }} stop command"
+              ansible.builtin.wait_for:
+                timeout: "{{ rhel_pre_check_jp1_command_wait_seconds }}"
+ 
+            # JP1 の製品コマンドの実行のため command を使用。出力のメッセージで判定するため、終了コードでは失敗にしない
+            - name: "Verify {{ __rhel_pre_check_jp1_target['label'] }} is stopped"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_pre_check_jp1_target['status_command'] }}"
+              become: true
+              register: __rhel_pre_check_jp1_status_after
+              changed_when: false
+              failed_when: false
+              until: >-
+                rhel_pre_check_jp1_command_stopped_message in
+                ((__rhel_pre_check_jp1_status_after['stdout'] | default('')) ~ ' '
+                ~ (__rhel_pre_check_jp1_status_after['stderr'] | default('')))
+              retries: "{{ rhel_pre_check_jp1_command_verify_retries }}"
+              delay: "{{ rhel_pre_check_jp1_command_wait_seconds }}"
+ 
+          rescue:
+            - name: "Fail when {{ __rhel_pre_check_jp1_target['label'] }} is not stopped"
+              ansible.builtin.fail:
+                msg: >-
+                  [ERROR] {{ __rhel_pre_check_jp1_target['label'] }} の停止を確認できませんでした
+                  （{{ __rhel_pre_check_jp1_target['status_command'] }} の出力に
+                  "{{ rhel_pre_check_jp1_command_stopped_message }}" が表示されていません）。
+                  停止コマンド {{ __rhel_pre_check_jp1_target['stop_command'] }} の出力:
+                  {{ (__rhel_pre_check_jp1_stop_result['stdout_lines'] | default([])) | join(' ') }}。
+                  状態確認コマンドの出力:
+                  {{ (__rhel_pre_check_jp1_status_after['stdout_lines'] | default([])) | join(' ') }}。
+                  {{ __rhel_pre_check_jp1_target['status_command'] }} で状態を確認し、
+                  {{ __rhel_pre_check_jp1_target['label'] }} を手動で停止してから再実行してください。
+ 
+- name: "Stop JP1/Base with stop command"
+  when: rhel_pre_check_jp1_control_method == 'command'
+  vars:
+    __rhel_pre_check_jp1_target: "{{ rhel_pre_check_jp1_command_base }}"
+    __rhel_pre_check_jp1_output_before: >-
+      {{ (__rhel_pre_check_jp1_status_before['stdout_lines'] | default([]))
+        + (__rhel_pre_check_jp1_status_before['stderr_lines'] | default([])) }}
+    __rhel_pre_check_jp1_stopped_before: >-
+      {{ rhel_pre_check_jp1_command_stopped_message in (__rhel_pre_check_jp1_output_before | join(' ')) }}
+  block:
+    - name: "Check if {{ __rhel_pre_check_jp1_target['label'] }} status command exists"
+      ansible.builtin.stat:
+        path: "{{ __rhel_pre_check_jp1_target['status_command'] }}"
+      register: __rhel_pre_check_jp1_status_command_stat
+ 
+    - name: "Display skip message when {{ __rhel_pre_check_jp1_target['label'] }} is not installed"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] {{ __rhel_pre_check_jp1_target['status_command'] }} が存在しないため、
+          {{ __rhel_pre_check_jp1_target['label'] }} の停止処理をスキップします。
+      when: not (__rhel_pre_check_jp1_status_command_stat['stat']['exists'] | bool)
+ 
+    - name: "Stop {{ __rhel_pre_check_jp1_target['label'] }} when it is not stopped"
+      when: __rhel_pre_check_jp1_status_command_stat['stat']['exists'] | bool
+      block:
+        # JP1 の製品コマンドの実行のため command を使用。停止中・一部起動中などで 0 以外を返すため、終了コードでは失敗にしない
+        - name: "Get {{ __rhel_pre_check_jp1_target['label'] }} status before stop"
+          ansible.builtin.command:
+            argv:
+              - "{{ __rhel_pre_check_jp1_target['status_command'] }}"
+          become: true
+          register: __rhel_pre_check_jp1_status_before
+          changed_when: false
+          failed_when: false
+ 
+        - name: "Save {{ __rhel_pre_check_jp1_target['label'] }} status before stop"
+          ansible.builtin.copy:
+            content: >-
+              {{ {
+                'command': __rhel_pre_check_jp1_target['status_command'],
+                'rc': __rhel_pre_check_jp1_status_before['rc'] | default(-1),
+                'output_lines': __rhel_pre_check_jp1_output_before
+              } | to_nice_json }}
+            dest: "{{ rhel_pre_check_patch_evidence_directory }}/{{ __rhel_pre_check_jp1_target['evidence_file'] }}"
+            mode: "0644"
+          become: true
+ 
+        - name: "Display skip message when {{ __rhel_pre_check_jp1_target['label'] }} is already stopped"
+          ansible.builtin.debug:
+            msg: >-
+              [INFO] {{ __rhel_pre_check_jp1_target['label'] }} は既に停止しているため、停止処理をスキップします。
+          when: __rhel_pre_check_jp1_stopped_before | bool
+ 
+        - name: "Stop and verify {{ __rhel_pre_check_jp1_target['label'] }}"
+          when: not (__rhel_pre_check_jp1_stopped_before | bool)
+          block:
+            # JP1 の製品コマンドの実行のため command を使用。コマンド自体は異常終了させず、停止の成否は後続の確認で判定する
+            - name: "Run {{ __rhel_pre_check_jp1_target['label'] }} stop command"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_pre_check_jp1_target['stop_command'] }}"
+              become: true
+              register: __rhel_pre_check_jp1_stop_result
+              changed_when: true
+              failed_when: false
+ 
+            - name: "Wait after {{ __rhel_pre_check_jp1_target['label'] }} stop command"
+              ansible.builtin.wait_for:
+                timeout: "{{ rhel_pre_check_jp1_command_wait_seconds }}"
+ 
+            # JP1 の製品コマンドの実行のため command を使用。出力のメッセージで判定するため、終了コードでは失敗にしない
+            - name: "Verify {{ __rhel_pre_check_jp1_target['label'] }} is stopped"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_pre_check_jp1_target['status_command'] }}"
+              become: true
+              register: __rhel_pre_check_jp1_status_after
+              changed_when: false
+              failed_when: false
+              until: >-
+                rhel_pre_check_jp1_command_stopped_message in
+                ((__rhel_pre_check_jp1_status_after['stdout'] | default('')) ~ ' '
+                ~ (__rhel_pre_check_jp1_status_after['stderr'] | default('')))
+              retries: "{{ rhel_pre_check_jp1_command_verify_retries }}"
+              delay: "{{ rhel_pre_check_jp1_command_wait_seconds }}"
+ 
+          rescue:
+            - name: "Fail when {{ __rhel_pre_check_jp1_target['label'] }} is not stopped"
+              ansible.builtin.fail:
+                msg: >-
+                  [ERROR] {{ __rhel_pre_check_jp1_target['label'] }} の停止を確認できませんでした
+                  （{{ __rhel_pre_check_jp1_target['status_command'] }} の出力に
+                  "{{ rhel_pre_check_jp1_command_stopped_message }}" が表示されていません）。
+                  停止コマンド {{ __rhel_pre_check_jp1_target['stop_command'] }} の出力:
+                  {{ (__rhel_pre_check_jp1_stop_result['stdout_lines'] | default([])) | join(' ') }}。
+                  状態確認コマンドの出力:
+                  {{ (__rhel_pre_check_jp1_status_after['stdout_lines'] | default([])) | join(' ') }}。
+                  {{ __rhel_pre_check_jp1_target['status_command'] }} で状態を確認し、
+                  {{ __rhel_pre_check_jp1_target['label'] }} を手動で停止してから再実行してください。
+ 
 # JP1（開発・プレ本・本番の全環境で同じ手順）
 # 停止順序は JP1/AJS3 → JP1/Base のため、サービス名リストの並び順をそのまま停止順とする
 # 存在しないサービスは対象から除外され、以降の記録・停止・確認の対象にならない
 - name: Save list of and stop running JP1 services (all environments)
+  when: rhel_pre_check_jp1_control_method == 'systemd'
   vars:
     __rhel_pre_check_jp1_unit_names: >-
       {{ (rhel_pre_check_jp1_services | default(['jp1_ajs3', 'jp1_base']))

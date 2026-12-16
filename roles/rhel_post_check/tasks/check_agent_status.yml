@@ -125,74 +125,328 @@
  
 # ==================================================
 # 2. JP1サービスの起動・確認
-#   rhel_pre_check が保存した jp1_running_services_pre_check.json に記録された
-#   （事前確認時に起動していた）サービスだけを起動する
 # ==================================================
-- name: "Check if JP1 service state file exists"
-  ansible.builtin.stat:
-    path: "{{ rhel_post_check_patch_evidence_directory }}/jp1_running_services_pre_check.json"
-  register: __rhel_post_check_jp1_state_file
+- name: "Assert JP1 control method is systemd or command"
+  ansible.builtin.assert:
+    that:
+      - rhel_post_check_jp1_control_method in ['systemd', 'command']
+    fail_msg: >-
+      [ERROR] jp1_control_method に systemd / command 以外の値が指定されています
+      （指定値: "{{ rhel_post_check_jp1_control_method }}"）。
+      inventory の group_vars の jp1_control_method を systemd または command で指定してください。
+    success_msg: "jp1_control_method: {{ rhel_post_check_jp1_control_method }}"
  
-- name: "Read JP1 service state file"
-  ansible.builtin.slurp:
-    src: "{{ rhel_post_check_patch_evidence_directory }}/jp1_running_services_pre_check.json"
-  when: __rhel_post_check_jp1_state_file['stat']['exists'] | bool
-  register: __rhel_post_check_jp1_state_content
+- name: "Start JP1/Base with start command"
+  when: rhel_post_check_jp1_control_method == 'command'
+  vars:
+    __rhel_post_check_jp1_target: "{{ rhel_post_check_jp1_command_base }}"
+    __rhel_post_check_jp1_was_running: >-
+      {{ (__rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool)
+        and (__rhel_post_check_jp1_target['running_message']
+          in ((__rhel_post_check_jp1_evidence_content['content'] | b64decode | from_json)['output_lines'] | join(' '))) }}
+    __rhel_post_check_jp1_running_before_start: >-
+      {{ __rhel_post_check_jp1_target['running_message'] in
+        (((__rhel_post_check_jp1_status_before['stdout'] | default('')) ~ ' '
+        ~ (__rhel_post_check_jp1_status_before['stderr'] | default('')))) }}
+    __rhel_post_check_jp1_result_state: >-
+      {{ 'no_evidence' if not (__rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool)
+        else ('running' if (__rhel_post_check_jp1_was_running | bool) else 'not_running_before') }}
+    __rhel_post_check_jp1_result_text: >-
+      {{ {'running': 'OK',
+          'not_running_before': 'SKIPPED - 事前確認時に停止',
+          'no_evidence': 'SKIPPED - 証跡なし'}[__rhel_post_check_jp1_result_state] }}
+  block:
+    - name: "Check if {{ __rhel_post_check_jp1_target['label'] }} status evidence file exists"
+      ansible.builtin.stat:
+        path: "{{ rhel_post_check_patch_evidence_directory }}/{{ __rhel_post_check_jp1_target['evidence_file'] }}"
+      register: __rhel_post_check_jp1_evidence_stat
  
-# JSON は rhel_pre_check の停止順（JP1/AJS3 → JP1/Base）で保存されているため、
-# 逆順にして起動順（JP1/Base → JP1/AJS3）にする。ファイルがない場合は空リストとする
-- name: "Set JP1 services to start in reverse stop order"
-  ansible.builtin.set_fact:
-    __rhel_post_check_jp1_start_services: >-
-      {{ (__rhel_post_check_jp1_state_content['content'] | b64decode | from_json | reverse | list)
-         if (__rhel_post_check_jp1_state_file['stat']['exists'] | bool) else [] }}
+    - name: "Read {{ __rhel_post_check_jp1_target['label'] }} status evidence file"
+      ansible.builtin.slurp:
+        src: "{{ rhel_post_check_patch_evidence_directory }}/{{ __rhel_post_check_jp1_target['evidence_file'] }}"
+      register: __rhel_post_check_jp1_evidence_content
+      when: __rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool
  
-- name: "Display skip message when JP1 service state file does not exist"
-  ansible.builtin.debug:
-    msg: >-
-      [INFO] jp1_running_services_pre_check.jsonが存在しないため、JP1の起動処理をスキップします。
-      rhel_pre_check が未実行の場合は、JP1 の起動状態を手動で確認してください。
-  when: not (__rhel_post_check_jp1_state_file['stat']['exists'] | bool)
+    - name: "Display skip message when {{ __rhel_post_check_jp1_target['label'] }} status evidence file does not exist"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] {{ __rhel_post_check_jp1_target['evidence_file'] }} が存在しないため、
+          {{ __rhel_post_check_jp1_target['label'] }} の起動処理をスキップします。
+          rhel_pre_check が未実行の場合は、{{ __rhel_post_check_jp1_target['label'] }} の起動状態を手動で確認してください。
+      when: not (__rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool)
  
-- name: "Display skip message when no JP1 service was running before patching"
-  ansible.builtin.debug:
-    msg: "[INFO] 事前確認時に起動していたJP1サービスがないため、JP1の起動処理をスキップします。"
-  when:
-    - __rhel_post_check_jp1_state_file['stat']['exists'] | bool
-    - __rhel_post_check_jp1_start_services | length == 0
+    - name: "Display skip message when {{ __rhel_post_check_jp1_target['label'] }} was not running before patching"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] 事前確認時に {{ __rhel_post_check_jp1_target['label'] }} が起動していなかった
+          （{{ __rhel_post_check_jp1_target['evidence_file'] }} に
+          "{{ __rhel_post_check_jp1_target['running_message'] }}" の記録なし）ため、起動処理をスキップします。
+      when:
+        - __rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool
+        - not (__rhel_post_check_jp1_was_running | bool)
  
-# --------------------------------------------------
-# 2-1. 事前確認時に起動していた JP1 サービスの起動
-#   JSON の並びを逆順にしているため、jp1_base → jp1_ajs3 の順に起動する
-# --------------------------------------------------
-- name: "Ensure JP1 services running before patching are started"
-  ansible.builtin.systemd:
-    name: "{{ item }}"
-    state: started
-  become: true
-  loop: "{{ __rhel_post_check_jp1_start_services }}"
-  register: __rhel_post_check_jp1_start
-  ignore_errors: true
+    - name: "Start {{ __rhel_post_check_jp1_target['label'] }} when it was running before patching"
+      when: __rhel_post_check_jp1_was_running | bool
+      block:
+        # JP1 の製品コマンドの実行のため command を使用。起動中・停止中のどちらでも 0 以外を返し得るため、終了コードでは失敗にしない
+        - name: "Get {{ __rhel_post_check_jp1_target['label'] }} status before start"
+          ansible.builtin.command:
+            argv:
+              - "{{ __rhel_post_check_jp1_target['status_command'] }}"
+          become: true
+          register: __rhel_post_check_jp1_status_before
+          changed_when: false
+          failed_when: false
  
-# --------------------------------------------------
-# 2-2. 起動対象のサービスのステータス確認・ログ出力
-# --------------------------------------------------
-# エビデンス・ログ確認用に現在のサービス稼働詳細を取得するため command を使用
-- name: "Get JP1 service status for started services"
-  ansible.builtin.command: "systemctl status {{ item }}"
-  loop: "{{ __rhel_post_check_jp1_start_services }}"
-  register: __rhel_post_check_jp1_status_result
-  changed_when: false
-  failed_when: false
+        - name: "Display skip message when {{ __rhel_post_check_jp1_target['label'] }} is already running"
+          ansible.builtin.debug:
+            msg: >-
+              [INFO] {{ __rhel_post_check_jp1_target['label'] }} は既に起動しているため、起動処理をスキップします。
+          when: __rhel_post_check_jp1_running_before_start | bool
  
-- name: "Display JP1 services status"
-  ansible.builtin.debug:
-    msg:
-      - "=== {{ item['item'] }} Status ==="
-      - "{{ item['stdout_lines'] }}"
-  loop: "{{ __rhel_post_check_jp1_status_result['results'] | default([]) }}"
-  loop_control:
-    label: "{{ item['item'] }}"
+        - name: "Start and verify {{ __rhel_post_check_jp1_target['label'] }}"
+          when: not (__rhel_post_check_jp1_running_before_start | bool)
+          block:
+            # JP1 の製品コマンドの実行のため command を使用。コマンド自体は異常終了させず、起動の成否は後続の確認で判定する
+            - name: "Run {{ __rhel_post_check_jp1_target['label'] }} start command"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_post_check_jp1_target['start_command'] }}"
+              become: true
+              register: __rhel_post_check_jp1_start_result
+              changed_when: true
+              failed_when: false
+ 
+            - name: "Wait after {{ __rhel_post_check_jp1_target['label'] }} start command"
+              ansible.builtin.wait_for:
+                timeout: "{{ rhel_post_check_jp1_command_wait_seconds }}"
+ 
+            # JP1 の製品コマンドの実行のため command を使用。出力のメッセージで判定するため、終了コードでは失敗にしない
+            - name: "Verify {{ __rhel_post_check_jp1_target['label'] }} is running"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_post_check_jp1_target['status_command'] }}"
+              become: true
+              register: __rhel_post_check_jp1_status_after
+              changed_when: false
+              failed_when: false
+              until: >-
+                __rhel_post_check_jp1_target['running_message'] in
+                ((__rhel_post_check_jp1_status_after['stdout'] | default('')) ~ ' '
+                ~ (__rhel_post_check_jp1_status_after['stderr'] | default('')))
+              retries: "{{ rhel_post_check_jp1_command_verify_retries }}"
+              delay: "{{ rhel_post_check_jp1_command_wait_seconds }}"
+ 
+          rescue:
+            - name: "Fail when {{ __rhel_post_check_jp1_target['label'] }} is not running"
+              ansible.builtin.fail:
+                msg: >-
+                  [ERROR] {{ __rhel_post_check_jp1_target['label'] }} の起動を確認できませんでした
+                  （{{ __rhel_post_check_jp1_target['status_command'] }} の出力に
+                  "{{ __rhel_post_check_jp1_target['running_message'] }}" が表示されていません）。
+                  起動コマンド {{ __rhel_post_check_jp1_target['start_command'] }} の出力:
+                  {{ (__rhel_post_check_jp1_start_result['stdout_lines'] | default([])) | join(' ') }}。
+                  状態確認コマンドの出力:
+                  {{ (__rhel_post_check_jp1_status_after['stdout_lines'] | default([])) | join(' ') }}。
+                  {{ __rhel_post_check_jp1_target['status_command'] }} で状態を確認し、
+                  {{ __rhel_post_check_jp1_target['label'] }} を手動で起動してください。
+ 
+    - name: "Display {{ __rhel_post_check_jp1_target['label'] }} start result"
+      ansible.builtin.debug:
+        msg: "{{ __rhel_post_check_jp1_target['label'] }}={{ __rhel_post_check_jp1_result_text }}"
+      register: __rhel_post_check_jp1_base_result
+ 
+- name: "Start JP1/AJS3 with start command"
+  when: rhel_post_check_jp1_control_method == 'command'
+  vars:
+    __rhel_post_check_jp1_target: "{{ rhel_post_check_jp1_command_ajs }}"
+    __rhel_post_check_jp1_was_running: >-
+      {{ (__rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool)
+        and (__rhel_post_check_jp1_target['running_message']
+          in ((__rhel_post_check_jp1_evidence_content['content'] | b64decode | from_json)['output_lines'] | join(' '))) }}
+    __rhel_post_check_jp1_running_before_start: >-
+      {{ __rhel_post_check_jp1_target['running_message'] in
+        (((__rhel_post_check_jp1_status_before['stdout'] | default('')) ~ ' '
+        ~ (__rhel_post_check_jp1_status_before['stderr'] | default('')))) }}
+    __rhel_post_check_jp1_result_state: >-
+      {{ 'no_evidence' if not (__rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool)
+        else ('running' if (__rhel_post_check_jp1_was_running | bool) else 'not_running_before') }}
+    __rhel_post_check_jp1_result_text: >-
+      {{ {'running': 'OK',
+          'not_running_before': 'SKIPPED - 事前確認時に停止',
+          'no_evidence': 'SKIPPED - 証跡なし'}[__rhel_post_check_jp1_result_state] }}
+  block:
+    - name: "Check if {{ __rhel_post_check_jp1_target['label'] }} status evidence file exists"
+      ansible.builtin.stat:
+        path: "{{ rhel_post_check_patch_evidence_directory }}/{{ __rhel_post_check_jp1_target['evidence_file'] }}"
+      register: __rhel_post_check_jp1_evidence_stat
+ 
+    - name: "Read {{ __rhel_post_check_jp1_target['label'] }} status evidence file"
+      ansible.builtin.slurp:
+        src: "{{ rhel_post_check_patch_evidence_directory }}/{{ __rhel_post_check_jp1_target['evidence_file'] }}"
+      register: __rhel_post_check_jp1_evidence_content
+      when: __rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool
+ 
+    - name: "Display skip message when {{ __rhel_post_check_jp1_target['label'] }} status evidence file does not exist"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] {{ __rhel_post_check_jp1_target['evidence_file'] }} が存在しないため、
+          {{ __rhel_post_check_jp1_target['label'] }} の起動処理をスキップします。
+          rhel_pre_check が未実行の場合は、{{ __rhel_post_check_jp1_target['label'] }} の起動状態を手動で確認してください。
+      when: not (__rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool)
+ 
+    - name: "Display skip message when {{ __rhel_post_check_jp1_target['label'] }} was not running before patching"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] 事前確認時に {{ __rhel_post_check_jp1_target['label'] }} が起動していなかった
+          （{{ __rhel_post_check_jp1_target['evidence_file'] }} に
+          "{{ __rhel_post_check_jp1_target['running_message'] }}" の記録なし）ため、起動処理をスキップします。
+      when:
+        - __rhel_post_check_jp1_evidence_stat['stat']['exists'] | bool
+        - not (__rhel_post_check_jp1_was_running | bool)
+ 
+    - name: "Start {{ __rhel_post_check_jp1_target['label'] }} when it was running before patching"
+      when: __rhel_post_check_jp1_was_running | bool
+      block:
+        # JP1 の製品コマンドの実行のため command を使用。起動中・停止中のどちらでも 0 以外を返し得るため、終了コードでは失敗にしない
+        - name: "Get {{ __rhel_post_check_jp1_target['label'] }} status before start"
+          ansible.builtin.command:
+            argv:
+              - "{{ __rhel_post_check_jp1_target['status_command'] }}"
+          become: true
+          register: __rhel_post_check_jp1_status_before
+          changed_when: false
+          failed_when: false
+ 
+        - name: "Display skip message when {{ __rhel_post_check_jp1_target['label'] }} is already running"
+          ansible.builtin.debug:
+            msg: >-
+              [INFO] {{ __rhel_post_check_jp1_target['label'] }} は既に起動しているため、起動処理をスキップします。
+          when: __rhel_post_check_jp1_running_before_start | bool
+ 
+        - name: "Start and verify {{ __rhel_post_check_jp1_target['label'] }}"
+          when: not (__rhel_post_check_jp1_running_before_start | bool)
+          block:
+            # JP1 の製品コマンドの実行のため command を使用。コマンド自体は異常終了させず、起動の成否は後続の確認で判定する
+            - name: "Run {{ __rhel_post_check_jp1_target['label'] }} start command"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_post_check_jp1_target['start_command'] }}"
+              become: true
+              register: __rhel_post_check_jp1_start_result
+              changed_when: true
+              failed_when: false
+ 
+            - name: "Wait after {{ __rhel_post_check_jp1_target['label'] }} start command"
+              ansible.builtin.wait_for:
+                timeout: "{{ rhel_post_check_jp1_command_wait_seconds }}"
+ 
+            # JP1 の製品コマンドの実行のため command を使用。出力のメッセージで判定するため、終了コードでは失敗にしない
+            - name: "Verify {{ __rhel_post_check_jp1_target['label'] }} is running"
+              ansible.builtin.command:
+                argv:
+                  - "{{ __rhel_post_check_jp1_target['status_command'] }}"
+              become: true
+              register: __rhel_post_check_jp1_status_after
+              changed_when: false
+              failed_when: false
+              until: >-
+                __rhel_post_check_jp1_target['running_message'] in
+                ((__rhel_post_check_jp1_status_after['stdout'] | default('')) ~ ' '
+                ~ (__rhel_post_check_jp1_status_after['stderr'] | default('')))
+              retries: "{{ rhel_post_check_jp1_command_verify_retries }}"
+              delay: "{{ rhel_post_check_jp1_command_wait_seconds }}"
+ 
+          rescue:
+            - name: "Fail when {{ __rhel_post_check_jp1_target['label'] }} is not running"
+              ansible.builtin.fail:
+                msg: >-
+                  [ERROR] {{ __rhel_post_check_jp1_target['label'] }} の起動を確認できませんでした
+                  （{{ __rhel_post_check_jp1_target['status_command'] }} の出力に
+                  "{{ __rhel_post_check_jp1_target['running_message'] }}" が表示されていません）。
+                  起動コマンド {{ __rhel_post_check_jp1_target['start_command'] }} の出力:
+                  {{ (__rhel_post_check_jp1_start_result['stdout_lines'] | default([])) | join(' ') }}。
+                  状態確認コマンドの出力:
+                  {{ (__rhel_post_check_jp1_status_after['stdout_lines'] | default([])) | join(' ') }}。
+                  {{ __rhel_post_check_jp1_target['status_command'] }} で状態を確認し、
+                  {{ __rhel_post_check_jp1_target['label'] }} を手動で起動してください。
+ 
+    - name: "Display {{ __rhel_post_check_jp1_target['label'] }} start result"
+      ansible.builtin.debug:
+        msg: "{{ __rhel_post_check_jp1_target['label'] }}={{ __rhel_post_check_jp1_result_text }}"
+      register: __rhel_post_check_jp1_ajs_result
+ 
+# rhel_pre_check が保存した jp1_running_services_pre_check.json に記録された
+# （事前確認時に起動していた）サービスだけを起動する
+- name: "Start JP1 services with systemd"
+  when: rhel_post_check_jp1_control_method == 'systemd'
+  block:
+ 
+    - name: "Check if JP1 service state file exists"
+      ansible.builtin.stat:
+        path: "{{ rhel_post_check_patch_evidence_directory }}/jp1_running_services_pre_check.json"
+      register: __rhel_post_check_jp1_state_file
+ 
+    - name: "Read JP1 service state file"
+      ansible.builtin.slurp:
+        src: "{{ rhel_post_check_patch_evidence_directory }}/jp1_running_services_pre_check.json"
+      when: __rhel_post_check_jp1_state_file['stat']['exists'] | bool
+      register: __rhel_post_check_jp1_state_content
+ 
+    # JSON は rhel_pre_check の停止順（JP1/AJS3 → JP1/Base）で保存されているため、
+    # 逆順にして起動順（JP1/Base → JP1/AJS3）にする。ファイルがない場合は空リストとする
+    - name: "Set JP1 services to start in reverse stop order"
+      ansible.builtin.set_fact:
+        __rhel_post_check_jp1_start_services: >-
+          {{ (__rhel_post_check_jp1_state_content['content'] | b64decode | from_json | reverse | list)
+             if (__rhel_post_check_jp1_state_file['stat']['exists'] | bool) else [] }}
+ 
+    - name: "Display skip message when JP1 service state file does not exist"
+      ansible.builtin.debug:
+        msg: >-
+          [INFO] jp1_running_services_pre_check.jsonが存在しないため、JP1の起動処理をスキップします。
+          rhel_pre_check が未実行の場合は、JP1 の起動状態を手動で確認してください。
+      when: not (__rhel_post_check_jp1_state_file['stat']['exists'] | bool)
+ 
+    - name: "Display skip message when no JP1 service was running before patching"
+      ansible.builtin.debug:
+        msg: "[INFO] 事前確認時に起動していたJP1サービスがないため、JP1の起動処理をスキップします。"
+      when:
+        - __rhel_post_check_jp1_state_file['stat']['exists'] | bool
+        - __rhel_post_check_jp1_start_services | length == 0
+ 
+    # --------------------------------------------------
+    # 2-1. 事前確認時に起動していた JP1 サービスの起動
+    #   JSON の並びを逆順にしているため、jp1_base → jp1_ajs3 の順に起動する
+    # --------------------------------------------------
+    - name: "Ensure JP1 services running before patching are started"
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+      become: true
+      loop: "{{ __rhel_post_check_jp1_start_services }}"
+      register: __rhel_post_check_jp1_start
+      ignore_errors: true
+ 
+    # --------------------------------------------------
+    # 2-2. 起動対象のサービスのステータス確認・ログ出力
+    # --------------------------------------------------
+    # エビデンス・ログ確認用に現在のサービス稼働詳細を取得するため command を使用
+    - name: "Get JP1 service status for started services"
+      ansible.builtin.command: "systemctl status {{ item }}"
+      loop: "{{ __rhel_post_check_jp1_start_services }}"
+      register: __rhel_post_check_jp1_status_result
+      changed_when: false
+      failed_when: false
+ 
+    - name: "Display JP1 services status"
+      ansible.builtin.debug:
+        msg:
+          - "=== {{ item['item'] }} Status ==="
+          - "{{ item['stdout_lines'] }}"
+      loop: "{{ __rhel_post_check_jp1_status_result['results'] | default([]) }}"
+      loop_control:
+        label: "{{ item['item'] }}"
  
 # ==================================================
 # 3. EDR の正常性確認
@@ -307,6 +561,20 @@
     __rhel_post_check_jp1_failed_services: >-
       {{ __rhel_post_check_jp1_start['results'] | default([])
          | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | list }}
+    __rhel_post_check_jp1_summary_systemd: >-
+      {{
+      'SKIPPED (jp1_running_services_pre_check.json なし)' if not (__rhel_post_check_jp1_state_file['stat']['exists'] | bool)
+      else ('SKIPPED (事前確認時の起動サービスなし)' if (__rhel_post_check_jp1_start_services | length == 0)
+      else ('FAILED TO START (' ~ (__rhel_post_check_jp1_failed_services | join(', ')) ~ ') : systemctl status で確認してください'
+      if (__rhel_post_check_jp1_failed_services | length > 0) else 'OK (' ~ (__rhel_post_check_jp1_start_services | join(', ')) ~ ')'))
+      }}
+    __rhel_post_check_jp1_summary_command: >-
+      {{
+      ('OK' if ([__rhel_post_check_jp1_base_result['msg'], __rhel_post_check_jp1_ajs_result['msg']]
+        | select('search', '=OK$') | list | length > 0)
+      else 'SKIPPED')
+      ~ ' (' ~ __rhel_post_check_jp1_base_result['msg'] ~ ', ' ~ __rhel_post_check_jp1_ajs_result['msg'] ~ ')'
+      }}
   ansible.builtin.debug:
     msg:
       - "=================================================="
@@ -316,12 +584,8 @@
         SAM Log Check   : {{ ('msg_filtered_' ~ __rhel_post_check_work_start_date ~ '.log.gz / ')
         if (__rhel_post_check_work_start_date != __rhel_post_check_today_compact) else '' }}msg_filtered_{{ __rhel_post_check_today_compact }}.logの内容を確認
       - >-
-        JP1 Services    : {{
-        'SKIPPED (jp1_running_services_pre_check.json なし)' if not (__rhel_post_check_jp1_state_file['stat']['exists'] | bool)
-        else ('SKIPPED (事前確認時の起動サービスなし)' if (__rhel_post_check_jp1_start_services | length == 0)
-        else ('FAILED TO START (' ~ (__rhel_post_check_jp1_failed_services | join(', ')) ~ ') : systemctl status で確認してください'
-        if (__rhel_post_check_jp1_failed_services | length > 0) else 'OK (' ~ (__rhel_post_check_jp1_start_services | join(', ')) ~ ')'))
-        }}
+        JP1 Services    : {{ __rhel_post_check_jp1_summary_systemd
+        if (rhel_post_check_jp1_control_method == 'systemd') else __rhel_post_check_jp1_summary_command }}
       - "EDR  : {{ 'OK' if ('rfm-state=false.' in (__rhel_post_check_rfm_result['stdout'] | default(''))) else ('WARNING (Not false) : EDRの状態を確認してください' if (__rhel_post_check_falconctl_stat['stat']['exists'] | default(false)) else 'SKIPPED') }}"
       - "DISABLE Files Purge: {{ 'PURGED (' ~ (__rhel_post_check_removed_disable_files['results'] | default([]) | selectattr('changed', 'equalto', true) | list | length) ~ ' files)' if (__rhel_post_check_disable_files['files'] | default([]) | length > 0) else 'NONE' }}"
       - "=================================================="

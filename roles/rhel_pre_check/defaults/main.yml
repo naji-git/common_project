@@ -47,6 +47,41 @@ rhel_pre_check_memory_usage_supported_major_versions:
 rhel_pre_check_httpd_in_use: "{{ httpd_in_use | default(false) }}"
  
 # ============================================================================
+# JP1 停止方法の設定
+# ============================================================================
+# JP1 の停止方法（共通変数 jp1_control_method を引き継ぐ。未定義の場合は systemd）
+# systemd: JP1 のサービス（systemd ユニット）を停止する
+# command: JP1/AJS3 → JP1/Base の順に、JP1 の停止コマンドで停止する
+# システムごとに変更する場合は個別プロジェクトの group_vars で jp1_control_method を指定する
+rhel_pre_check_jp1_control_method: "{{ jp1_control_method | default('systemd') }}"
+ 
+# 以下は rhel_pre_check_jp1_control_method が command の場合のみ使用する
+# 停止対象の JP1 製品。停止順は JP1/AJS3 → JP1/Base（stop_process.yml の記述順）
+# status_command: 状態確認コマンド（停止前の状態をエビデンス保存し、停止後の確認にも使う）
+# stop_command: 停止コマンド
+# evidence_file: 停止前の状態を保存するファイル名（エビデンスディレクトリ直下。rhel_post_check が起動対象の判定に使う）
+rhel_pre_check_jp1_command_ajs:
+  label: "JP1/AJS3"
+  status_command: "/opt/jp1ajs2/bin/jajs_spmd_status"
+  stop_command: "/etc/opt/jp1ajs2/jajs_stop_manual"
+  evidence_file: "jp1_ajs_running_services_pre_check.json"
+ 
+rhel_pre_check_jp1_command_base:
+  label: "JP1/Base"
+  status_command: "/opt/jp1base/bin/jbs_spmd_status"
+  stop_command: "/etc/opt/jp1base/jbs_stop_manual"
+  evidence_file: "jp1_base_running_services_pre_check.json"
+ 
+# 状態確認コマンドの出力に含まれる「停止済み」を示すメッセージ
+rhel_pre_check_jp1_command_stopped_message: "The process management is not running"
+ 
+# 停止コマンド実行後、および停止確認のリトライ前に待機する秒数
+rhel_pre_check_jp1_command_wait_seconds: 15
+ 
+# 停止確認の最大試行回数（初回を含む）。回数内に停止を確認できない場合は異常終了する
+rhel_pre_check_jp1_command_verify_retries: 2
+ 
+# ============================================================================
 # ca-certificates（e-ninsho CA）退避の設定
 # ============================================================================
 # 退避した証明書（<エイリアス名>_before.crt）の出力先ディレクトリ（エビデンスディレクトリ配下の ca_certificates_export）

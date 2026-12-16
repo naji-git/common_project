@@ -49,6 +49,43 @@ rhel_post_check_memory_usage_supported_major_versions:
   - "8"
   - "9"
 # ============================================================================
+# JP1 起動方法の設定
+# ============================================================================
+# JP1 の起動方法（共通変数 jp1_control_method を引き継ぐ。未定義の場合は systemd）
+# rhel_pre_check の rhel_pre_check_jp1_control_method と同じ値にすること
+# systemd: rhel_pre_check が記録した JP1 のサービス（systemd ユニット）を起動する
+# command: JP1/Base → JP1/AJS3 の順に、JP1 の起動コマンドで起動する
+# システムごとに変更する場合は個別プロジェクトの group_vars で jp1_control_method を指定する
+rhel_post_check_jp1_control_method: "{{ jp1_control_method | default('systemd') }}"
+ 
+# 以下は rhel_post_check_jp1_control_method が command の場合のみ使用する
+# 起動対象の JP1 製品。起動順は JP1/Base → JP1/AJS3（check_agent_status.yml の記述順）
+# status_command: 状態確認コマンド
+# start_command: 起動コマンド
+# running_message: 状態確認コマンドの出力に含まれる「起動済み」を示すメッセージ
+#   rhel_pre_check が保存した停止前の状態にこのメッセージがある場合だけ、起動対象にする
+# evidence_file: 停止前の状態が保存されたファイル名（rhel_pre_check の evidence_file と同じ名前にすること）
+rhel_post_check_jp1_command_base:
+  label: "JP1/Base"
+  status_command: "/opt/jp1base/bin/jbs_spmd_status"
+  start_command: "/etc/opt/jp1base/jbs_start_manual"
+  running_message: "All the processes are running."
+  evidence_file: "jp1_base_running_services_pre_check.json"
+ 
+rhel_post_check_jp1_command_ajs:
+  label: "JP1/AJS3"
+  status_command: "/opt/jp1ajs2/bin/jajs_spmd_status"
+  start_command: "/etc/opt/jp1ajs2/jajs_start_manual"
+  running_message: "All the processes have started."
+  evidence_file: "jp1_ajs_running_services_pre_check.json"
+ 
+# 起動コマンド実行後、および起動確認のリトライ前に待機する秒数
+rhel_post_check_jp1_command_wait_seconds: 15
+ 
+# 起動確認の最大試行回数（初回を含む）。回数内に起動を確認できない場合は異常終了する
+rhel_post_check_jp1_command_verify_retries: 2
+ 
+# ============================================================================
 # ca-certificates（e-ninsho CA）復旧の設定
 # ============================================================================
 # 事前に退避した証明書（<エイリアス名>_before.crt）の格納ディレクトリ（エビデンスディレクトリ配下の ca_certificates_export）
